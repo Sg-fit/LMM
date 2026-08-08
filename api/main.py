@@ -40,13 +40,16 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.sessions import SessionMiddleware
 
-from api import auth, store
+from api import auth, jobs, store
 from api.auth import current_user
 from lmm.checkpoint import load_checkpoint
 from lmm.masking import fit_prompt, prompt_add_track, prompt_continue, split_prefix
 from lmm.regions import apply_region, plan_region
+from lmm.style import (MIN_FILES, RECOMMENDED_FILES, StyleVector,
+                       evaluate_style, train_style)
 from lmm.sample import generate
 from lmm.tokenizer import FAMILIES
+from lmm import transcribe
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -143,7 +146,13 @@ def _load():
         print("  Or serve one from Hugging Face:  LMM_HF_REPO=you/lmm-model")
         print("=" * 70)
 
+    orphans = jobs.reset_orphans()
+    if orphans:
+        print(f"marked {orphans} interrupted style job(s) as failed")
+    jobs.start()
+
     print(f"sign-in: {'Hugging Face OAuth' if auth.oauth_configured() else 'anonymous only'}")
+    print(f"audio transcription: {'available' if transcribe.available() else 'not installed'}")
 
 
 def _require_model():
@@ -210,18 +219,40 @@ def _upload_to_body(upload: UploadFile, tags: dict) -> list[int]:
     return split_prefix(ids, TOK)[1]
 
 
-def _budget(prompt: list[int], requested: int, keep_tail: int = 0) -> tuple[list[int], int]:
+def _budget(prompt: list[int], requested: int, keep_tail: int = 0,
+            reserve: int = 0) -> tuple[list[int], int]:
     """Clamp a prompt and its generation length to the model's context window.
 
     Without this, a long upload raises a tensor-shape error from deep inside the
     attention layer — technically accurate, useless to the person who just
     dragged in a five-minute arrangement.
     """
-    ctx = MODEL.cfg.max_seq_len
+    # `reserve` is for a user style's soft prefix, which occupies real positions.
+    ctx = MODEL.cfg.max_seq_len - reserve
     # Always leave room to actually generate something.
     room = max(64, min(requested, ctx // 2))
     prompt = fit_prompt(TOK, prompt, ctx - room, keep_tail=keep_tail)
     return prompt, min(requested, ctx - len(prompt))
+
+
+def _style_prefix(request: Request, slug: str | None):
+    """Look up a user's trained style and return it as a soft prefix tensor."""
+    if not slug:
+        return None
+    user = current_user(request)
+    row = store.get_style_vectors(user["id"], slug)
+    if row is None:
+        raise HTTPException(404, f"no ready style named {slug!r}")
+    blob, d_model = row
+    if d_model != MODEL.cfg.d_model:
+        # Styles are tied to the model that trained them: the vectors live in
+        # that model's embedding space and are meaningless in another.
+        raise HTTPException(
+            409,
+            "that style was trained against a different model and cannot be "
+            "used with the one currently loaded. Retrain it.",
+        )
+    return StyleVector.from_bytes(slug, blob, d_model).tensor("cpu")
 
 
 def _tags(raw: str) -> dict:
@@ -255,7 +286,7 @@ def health():
 
 
 @app.get("/tags")
-def tags():
+def tags(request: Request):
     """What the UI renders as chips.
 
     Served from the model's own vocabulary, so the front end can never offer a
@@ -263,10 +294,17 @@ def tags():
     updates itself.
     """
     _require_model()
+    user = current_user(request)
+    styles = [s for s in store.list_styles(user["id"]) if s["status"] == "ready"]
     return {
         "namespaces": TOK.tag_vocab.namespaces,
         "families": list(FAMILIES),
         "optional": True,
+        # User-trained styles are returned separately from the built-in tag
+        # namespaces: they are per-user, they can be deleted, and they are
+        # applied by a different mechanism (a soft prefix, not a token).
+        "styles": [{"slug": s["slug"], "name": s["name"],
+                    "improvement": s["improvement"]} for s in styles],
     }
 
 
@@ -278,6 +316,7 @@ def tags():
 class GenerateRequest(BaseModel):
     tags: dict[str, str] = {}
     family: str = "piano"
+    style: str | None = None          # slug of a user-trained style
     max_new_tokens: int = 512
     temperature: float = 0.9      # see scripts/generate.py for why not 1.0
     top_p: float = 0.92
@@ -287,15 +326,17 @@ class GenerateRequest(BaseModel):
 @app.post("/generate")
 def generate_new(request: Request, req: GenerateRequest):
     _require_model()
+    sp = _style_prefix(request, req.style)
     prompt = prompt_continue(TOK, req.tags, start_family=req.family)
-    prompt, max_new = _budget(prompt, req.max_new_tokens)
+    prompt, max_new = _budget(prompt, req.max_new_tokens,
+                              reserve=0 if sp is None else sp.shape[0])
     ids = generate(MODEL, TOK, prompt,
                    max_new_tokens=max_new,
                    temperature=req.temperature, top_p=req.top_p,
-                   guidance=req.guidance)
+                   guidance=req.guidance, soft_prefix=sp)
     return _respond(request, ids, "new", req.tags,
                     {"family": req.family, "guidance": req.guidance,
-                     "temperature": req.temperature})
+                     "temperature": req.temperature, "style": req.style})
 
 
 @app.post("/continue")
@@ -426,3 +467,169 @@ def history_delete(request: Request, gid: str):
     if not store.delete(user["id"], gid):
         raise HTTPException(404, "not found")
     return {"ok": True}
+
+
+# --------------------------------------------------------------------------
+# user-trained styles
+# --------------------------------------------------------------------------
+# The technique is textual inversion: freeze every model weight and learn a
+# handful of input vectors. See lmm/style.py for why that is the right shape
+# for this deployment. Training runs on the single background worker in
+# api/jobs.py so one CPU-bound job cannot stall everyone else's generation.
+
+
+MAX_STYLE_FILES = int(os.environ.get("LMM_MAX_STYLE_FILES", "40"))
+STYLE_DIR = Path(os.environ.get("LMM_STYLE_WORKDIR", "data/style_uploads"))
+
+
+@app.get("/styles")
+def styles_list(request: Request):
+    user = current_user(request)
+    return {
+        "styles": store.list_styles(user["id"]),
+        "queue": jobs.pending(),
+        "min_files": MIN_FILES,
+        "recommended_files": RECOMMENDED_FILES,
+        "audio_supported": transcribe.available(),
+    }
+
+
+@app.post("/styles")
+async def styles_create(
+    request: Request,
+    name: str = Form(...),
+    files: list[UploadFile] = File(...),
+    steps: int = Form(400),
+    method: str = Form("embedding"),
+):
+    """Upload MIDI and/or audio, queue a style-training job."""
+    _require_model()
+    if method != "embedding":
+        # The API carries `method` from day one so LoRA can slot in without a
+        # breaking change. See LORA_NOTES in lmm/style.py.
+        raise HTTPException(400, "only method='embedding' is implemented so far")
+    if not name.strip():
+        raise HTTPException(400, "give the style a name")
+    if len(files) > MAX_STYLE_FILES:
+        raise HTTPException(400, f"at most {MAX_STYLE_FILES} files")
+
+    user = current_user(request)
+    sid, slug = store.create_style(user["id"], name.strip(), method)
+
+    work = STYLE_DIR / sid
+    work.mkdir(parents=True, exist_ok=True)
+    saved: list[Path] = []
+    for f in files:
+        safe = Path(f.filename or "upload").name
+        dest = work / safe
+        dest.write_bytes(await f.read())
+        saved.append(dest)
+
+    steps = max(50, min(int(steps), 2000))
+
+    def _job():
+        import shutil
+
+        try:
+            store.update_style(sid, status="training", progress=0.0,
+                               message="reading files")
+            midis, notes = transcribe.prepare_files(saved, work / "_transcribed")
+            if len(midis) < MIN_FILES:
+                raise ValueError(
+                    f"only {len(midis)} usable file(s) after processing; "
+                    f"need at least {MIN_FILES}. " + " ".join(notes[:3])
+                )
+
+            store.update_style(sid, message="; ".join(notes[:4]) or None,
+                               n_files=len(midis))
+
+            def on_progress(step, total, loss):
+                store.update_style(sid, progress=step / total,
+                                   message=f"step {step}/{total}, loss {loss:.3f}")
+
+            sv = train_style(MODEL, TOK, midis, name=slug, steps=steps,
+                             device="cpu", progress=on_progress)
+
+            # Held-out check: does the style actually lower loss? A style that
+            # does not is 2 KB of noise, and the user deserves to be told.
+            ev = evaluate_style(MODEL, TOK, sv, midis[-max(1, len(midis) // 4):])
+
+            store.update_style(
+                sid, status="ready", progress=1.0,
+                vectors=sv.to_bytes(), d_model=MODEL.cfg.d_model,
+                n_files=sv.n_files, steps=sv.steps, final_loss=sv.final_loss,
+                improvement=ev.get("improvement"),
+                message=("ready" if (ev.get("improvement") or 0) > 0.02 else
+                         "ready, but the effect is weak — try more or more "
+                         "distinctive pieces"),
+            )
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    position = jobs.submit(sid, _job)
+    return {"id": sid, "slug": slug, "status": "queued",
+            "queue_position": position, "files": len(saved)}
+
+
+@app.delete("/styles/{sid}")
+def styles_delete(request: Request, sid: str):
+    user = current_user(request)
+    if not store.delete_style(user["id"], sid):
+        raise HTTPException(404, "not found")
+    return {"ok": True}
+
+
+@app.get("/styles/{slug}/export")
+def styles_export(request: Request, slug: str):
+    """Download a style as a .npy file.
+
+    Two reasons this exists: a user can keep their style if the Space's disk is
+    wiped, and you can train styles in Colab (fast) and import them here.
+    """
+    import io
+
+    import numpy as np
+
+    row = store.get_style_vectors(current_user(request)["id"], slug)
+    if row is None:
+        raise HTTPException(404, "not found")
+    blob, d_model = row
+    arr = np.frombuffer(blob, dtype=np.float32).reshape(-1, d_model)
+    buf = io.BytesIO()
+    np.save(buf, arr)
+    return Response(
+        content=buf.getvalue(), media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{slug}.npy"'},
+    )
+
+
+@app.post("/styles/import")
+async def styles_import(request: Request, name: str = Form(...),
+                        file: UploadFile = File(...)):
+    """Import a style trained elsewhere — this is the Colab batch path.
+
+    Train a room full of participants' styles on a GPU in minutes, then upload
+    the vectors here. See notebooks/03_train_styles.ipynb.
+    """
+    _require_model()
+    import numpy as np
+
+    raw = await file.read()
+    try:
+        arr = np.load(__import__("io").BytesIO(raw))
+    except Exception as e:
+        raise HTTPException(400, f"not a valid .npy style file: {e}")
+
+    if arr.ndim != 2 or arr.shape[1] != MODEL.cfg.d_model:
+        raise HTTPException(
+            400,
+            f"style has shape {arr.shape}; this model needs (k, {MODEL.cfg.d_model}). "
+            "It was probably trained against a different model.",
+        )
+
+    user = current_user(request)
+    sid, slug = store.create_style(user["id"], name.strip() or "imported")
+    store.update_style(sid, status="ready", progress=1.0,
+                       vectors=arr.astype(np.float32).tobytes(),
+                       d_model=MODEL.cfg.d_model, message="imported")
+    return {"id": sid, "slug": slug, "status": "ready"}

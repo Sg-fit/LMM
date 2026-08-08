@@ -20,5 +20,7 @@ jupyter
 matplotlib
 pandas
 
-# Optional: audio -> MIDI transcription for the "upload a recording" stretch goal
+# Optional: audio -> MIDI, so people can train a style from recordings rather
+# than MIDI. Large install (~500MB with its runtime); the app degrades to
+# "MIDI only" with a clear message when it is absent. See lmm/transcribe.py.
 # basic-pitch>=0.3

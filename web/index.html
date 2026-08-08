@@ -151,6 +151,7 @@
   <nav>
     <button class="on" data-view="generate">Generate</button>
     <button data-view="editor">Editor</button>
+    <button data-view="styles">Styles</button>
     <button data-view="history">History</button>
   </nav>
   <div class="user" id="user"></div>
@@ -179,6 +180,7 @@
           <select id="family"></select>
         </div>
 
+        <div id="styleBox"></div>
         <div id="tagBox"></div>
 
         <label class="rowlabel"><span>Tag strength (guidance)</span><span id="gVal">2.0</span></label>
@@ -259,6 +261,47 @@
         keeping everything around it. That is the same infilling the model was
         trained on, aimed where you point it.
       </p>
+    </div>
+  </div>
+
+  <!-- ================= STYLES ================= -->
+  <div class="view" id="view-styles">
+    <div class="grid">
+      <div class="panel">
+        <h2>Train a new style</h2>
+        <label>Name it</label>
+        <input type="text" id="styleName" placeholder="e.g. My piano pieces" maxlength="60">
+
+        <label>Your music <span class="opt" id="styleAccept"></span></label>
+        <input type="file" id="styleFiles" multiple accept=".mid,.midi,.wav,.mp3,.ogg,.flac,.m4a">
+        <p class="hint" id="styleFileHint"></p>
+
+        <label class="rowlabel"><span>Training steps</span><span id="stepVal">400</span></label>
+        <input type="range" id="styleSteps" min="100" max="1200" step="50" value="400">
+
+        <button class="go" id="trainStyle">Train style</button>
+        <div class="status" id="styleStatus"></div>
+
+        <p class="hint">
+          This does <strong>not</strong> retrain the model. It freezes all 35M
+          weights and learns a handful of steering vectors &mdash; about 2&nbsp;KB
+          &mdash; that point the model at your music. Think of it as teaching it
+          a new <em>word</em>, not a new skill.
+          <br><br>
+          It runs on one background worker, so if someone else is training you
+          will wait your turn. A sleeping server loses in-flight jobs; for
+          anything important, use the Colab notebook and import the result.
+        </p>
+      </div>
+
+      <div class="panel">
+        <h2>Your styles</h2>
+        <div id="styleList"></div>
+        <div class="actions">
+          <label for="importStyle" class="mini" style="cursor:pointer">Import a .npy style</label>
+          <input type="file" id="importStyle" accept=".npy" style="display:none">
+        </div>
+      </div>
     </div>
   </div>
 

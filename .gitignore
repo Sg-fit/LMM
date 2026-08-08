@@ -1,11 +1,30 @@
+# Python
 __pycache__/
 *.pyc
 .venv/
 venv/
+.ipynb_checkpoints/
+
+# Corpora and training output — regenerable, and large
 data/raw*/
 data/processed*/
+data/style_uploads/
 out/
+
+# Model weights belong in a Hugging Face model repo, not git
+*.pt
+*.ckpt
+
+# Databases: history.db holds every generated MIDI as a blob, and style
+# vectors. Personal to whoever ran the server; never commit it.
+*.db
+*.db-journal
+*.sqlite3
+
+# Generated artefacts
 *.mid
-!data/raw_demo/.gitkeep
-.ipynb_checkpoints/
+*.midi
+*.npy
+
 .DS_Store
+Thumbs.db

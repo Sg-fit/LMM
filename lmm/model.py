@@ -37,6 +37,18 @@ class ModelConfig:
     dropout: float = 0.1
     rope_theta: float = 10_000.0
     tie_embeddings: bool = True   # saves ~1.5M params at this vocab size
+    grad_checkpoint: bool = False
+    """Recompute activations in the backward pass instead of storing them.
+
+    Costs ~30% more time, saves a large fraction of activation memory. On a
+    free-tier T4 this is what makes a 2048-token context possible at all:
+    Flash Attention needs compute capability 8.0+, so on a T4 (7.5) PyTorch
+    falls back to the math backend, which materialises the whole
+    batch x heads x seq x seq score matrix. At seq=2048 that alone is hundreds
+    of megabytes per layer.
+
+    Inference ignores this — it only applies while training.
+    """
 
 
 # --------------------------------------------------------------------------
@@ -200,21 +212,57 @@ class LMM(nn.Module):
             self._rope_device = device
         return self._cos, self._sin
 
-    def forward(self, idx, targets=None, loss_mask=None, kv_caches=None):
+    def forward(self, idx, targets=None, loss_mask=None, kv_caches=None,
+                soft_prefix=None):
         """idx: (B, T) int64.
 
         `loss_mask` is what ties this model to masking.py: we score only the
         tokens the model was actually asked to generate. Averaging loss over
         context tokens it was handed for free both wastes capacity and makes
         the training curve lie to you about how well infilling is going.
+
+        `soft_prefix`: (B, k, d_model) or (k, d_model) — learned vectors
+        prepended to the embedded sequence. This is what makes user-trained
+        styles possible without touching a single model weight: the style lives
+        entirely in k vectors that occupy positions 0..k-1, and everything else
+        shifts right. See lmm/style.py.
         """
         x = self.drop(self.embed(idx))
+
+        n_soft = 0
+        if soft_prefix is not None:
+            if soft_prefix.dim() == 2:
+                soft_prefix = soft_prefix.unsqueeze(0).expand(x.size(0), -1, -1)
+            soft_prefix = soft_prefix.to(dtype=x.dtype, device=x.device)
+            n_soft = soft_prefix.size(1)
+            x = torch.cat([soft_prefix, x], dim=1)
+
+            # Keep targets aligned with the shifted sequence. The soft tokens
+            # are inputs only — never prediction targets — so we pad the front
+            # and mark those positions unscored.
+            if targets is not None:
+                pad = torch.zeros(x.size(0), n_soft, dtype=targets.dtype,
+                                  device=targets.device)
+                targets = torch.cat([pad, targets], dim=1)
+            if loss_mask is not None:
+                fpad = torch.zeros(x.size(0), n_soft, dtype=loss_mask.dtype,
+                                   device=loss_mask.device)
+                loss_mask = torch.cat([fpad, loss_mask], dim=1)
+
         cos, sin = self._rope(idx.device, x.dtype)
 
         new_caches = []
+        use_ckpt = self.cfg.grad_checkpoint and self.training and kv_caches is None
         for i, block in enumerate(self.blocks):
             cache = None if kv_caches is None else kv_caches[i]
-            x, c = block(x, cos, sin, cache)
+            if use_ckpt:
+                # use_reentrant=False is the supported implementation and the
+                # only one that plays nicely with autocast + a tuple return.
+                x, c = torch.utils.checkpoint.checkpoint(
+                    block, x, cos, sin, cache, use_reentrant=False
+                )
+            else:
+                x, c = block(x, cos, sin, cache)
             new_caches.append(c)
 
         x = self.norm_out(x)

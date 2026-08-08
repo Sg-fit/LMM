@@ -61,6 +61,7 @@ def generate(
     device: str = "cpu",
     stop_at_eos: bool = True,
     forbid_ids: list[int] | None = None,
+    soft_prefix=None,
 ) -> list[int]:
     model.eval()
 
@@ -78,8 +79,22 @@ def generate(
     cache_c = cache_u = None
     step_c, step_u = x_cond, x_uncond
 
+    # A user-trained style is a soft prefix (see lmm/style.py). It goes in on
+    # the FIRST forward only — after that it lives in the KV cache like any
+    # other position. The unconditional branch deliberately omits it, so
+    # classifier-free guidance steers toward the style exactly as it does for
+    # built-in tags.
+    first = True
+
+    # The soft prefix occupies real positions 0..k-1, so it counts against the
+    # context window. Forget this and generation runs past the end of the RoPE
+    # table, which surfaces as a shape error inside attention rather than
+    # anything resembling "your sequence got too long".
+    n_soft = 0 if soft_prefix is None else int(soft_prefix.shape[-2])
+
     for _ in range(max_new_tokens):
-        logits_c, _, cache_c = model(step_c, kv_caches=cache_c)
+        sp = soft_prefix if (first and soft_prefix is not None) else None
+        logits_c, _, cache_c = model(step_c, kv_caches=cache_c, soft_prefix=sp)
         next_logits = logits_c[:, -1, :]
 
         if use_cfg:
@@ -109,11 +124,12 @@ def generate(
             break
 
         out.append(tid)
+        first = False
         step_c = nxt
         if use_cfg:
             step_u = nxt
 
-        if len(out) >= model.cfg.max_seq_len:
+        if len(out) + n_soft >= model.cfg.max_seq_len:
             break
 
     return out

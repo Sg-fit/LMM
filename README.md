@@ -9,6 +9,7 @@ A small symbolic-music Transformer that does three things with one set of weight
 | **Steer** | you pick composer / genre / mood / style tags, the output follows them |
 | **Edit** | drag, draw and delete notes in a piano-roll editor |
 | **Rewrite** | select bars and have the model redo just that region |
+| **Learn your style** | upload your MIDI or recordings, get your own tag |
 
 Those are not three models. They are three *masking patterns* over one model.
 See [`lmm/masking.py`](lmm/masking.py) — it is the file that makes the whole
@@ -83,11 +84,17 @@ lmm/
   sample.py       top-p sampling + classifier-free guidance + KV cache
   checkpoint.py   one place that rebuilds a model from a checkpoint
   baseline_markov.py   order-N Markov chain — your week-1 demo and your baseline
+  style.py        ★ user-trained styles by textual inversion (frozen model)
+  regions.py      bar-accurate region regeneration for the editor
+  transcribe.py   audio -> MIDI via basic-pitch (optional dependency)
 eval/objective.py descriptors, distribution comparison, held-out perplexity
-api/main.py       FastAPI: serves the UI at /, plus /generate /continue /add-track /tags
+api/main.py       FastAPI: serves the UI at /, plus /generate /continue /add-track /tags /styles
+api/store.py      SQLite: generation history + style vectors
+api/auth.py       Sign in with Hugging Face (optional)
+api/jobs.py       one background worker for style training
 web/index.html    the front end — single file, no build step, no framework
 scripts/          run_demo.py, generate.py, make_demo_midi.py
-notebooks/        01_explore_midi.ipynb, 02_train_colab.ipynb
+notebooks/        01_explore_midi.ipynb, 02_train_colab.ipynb, 03_train_styles.ipynb
 Dockerfile        Hugging Face Spaces (Docker SDK), CPU-only torch
 SETUP.md          Windows setup + troubleshooting
 DEPLOY.md         publishing model + Space to Hugging Face
@@ -135,6 +142,44 @@ wifi, a locked-down network — costs you playback, not the whole interface.
 pick a track, and the model rewrites only that region while keeping everything
 around it. That is `INFILL_SPAN` from training aimed where the user points, and
 it is undoable like any other edit. See `lmm/regions.py`.
+
+## User-trained styles
+
+Users can teach the model *their own* style — and it does not involve retraining
+anything.
+
+The technique is **textual inversion**: freeze all 35M weights and learn `k`
+input vectors (default 4) that steer the model toward the user's uploads. What
+you get per style:
+
+| | |
+|---|---|
+| ~2 KB | vs ~2 MB for a LoRA, ~140 MB for a fine-tune |
+| minutes on CPU | only 2048 numbers receive gradients |
+| one shared model | no per-request adapter loading; free hosting survives |
+| composes with tags | applied where control tokens live, so guidance steers it |
+
+What it cannot do is change *how* the model writes. If a style needs behaviour
+the base model never learned, prompt tuning will not find it — that is LoRA's
+job. `LORA_NOTES` at the bottom of `lmm/style.py` documents exactly what that
+takes; the API already carries a `method` field so it slots in without a
+breaking change.
+
+Two ways to train:
+
+- **In the app** — `Styles` tab. Upload MIDI (or audio, if `basic-pitch` is
+  installed), it queues on a single background worker, chip appears when ready.
+- **In batch on a GPU** — `notebooks/03_train_styles.ipynb`. One folder per
+  person, twenty styles in a few minutes, import the `.npy` files. This is the
+  workshop path.
+
+Every trained style is scored against held-out pieces from the same upload. If
+it does not lower loss, the UI says so rather than handing someone a chip that
+does nothing.
+
+**Styles are tied to the base model** — the vectors live in that model's
+embedding space. Retrain the model and styles must be retrained; the app checks
+`d_model` and refuses a mismatch rather than producing quiet nonsense.
 
 ## Accounts and history
 

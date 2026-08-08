@@ -12,6 +12,8 @@ let lastBlob = null;      // most recent result, for "Open in editor"
 let lastURL = null;
 let editURL = null;
 let familiesList = [];
+let selectedStyle = null;      // slug of a user-trained style, or null
+let stylePoll = null;
 
 // ---------------------------------------------------------------------------
 // view switching
@@ -24,6 +26,7 @@ document.querySelectorAll("nav button").forEach(b => {
     document.querySelectorAll(".view").forEach(v => v.classList.remove("on"));
     $("view-" + b.dataset.view).classList.add("on");
     if (b.dataset.view === "history") loadHistory();
+    if (b.dataset.view === "styles") loadStyles();
     if (b.dataset.view === "editor") editor.draw();
   };
 });
@@ -81,6 +84,8 @@ async function loadTags() {
 
     $("family").innerHTML = d.families
       .map(f => `<option value="${f}">${f.replace(/_/g, " ")}</option>`).join("");
+
+    renderStyleChips(d.styles || []);
 
     const box = $("tagBox");
     box.innerHTML = "";
@@ -216,7 +221,7 @@ async function generate() {
       res = await fetch(API + "/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tags: selectedTags, family,
+        body: JSON.stringify({ tags: selectedTags, family, style: selectedStyle,
                                max_new_tokens: maxNew, temperature, guidance }),
       });
     } else {
@@ -233,6 +238,7 @@ async function generate() {
       fd.append("max_new_tokens", maxNew);
       fd.append("temperature", temperature);
       fd.append("guidance", guidance);
+      if (selectedStyle) fd.append("style", selectedStyle);
       if (mode === "add-track") fd.append("family", family);
       res = await fetch(API + "/" + mode, { method: "POST", body: fd });
     }
@@ -472,3 +478,148 @@ async function loadHistory() {
 
 loadUser();
 loadTags();
+
+
+// ---------------------------------------------------------------------------
+// user-trained styles
+// ---------------------------------------------------------------------------
+// A style is a soft prefix (see lmm/style.py), not a control token, so it is a
+// separate chip row and a separate request field. Selecting one is optional and
+// composes with the built-in tags.
+
+function renderStyleChips(styles) {
+  const box = $("styleBox");
+  if (!styles.length) { box.innerHTML = ""; return; }
+
+  box.innerHTML = '<label>your styles <span class="opt">— optional</span></label>';
+  const chips = document.createElement("div");
+  chips.className = "chips";
+  styles.forEach(st => {
+    const c = document.createElement("div");
+    c.className = "chip" + (selectedStyle === st.slug ? " on" : "");
+    c.textContent = st.name;
+    if (st.improvement != null && st.improvement < 0.02) {
+      c.title = "This style had a weak effect in training — it may not change much.";
+      c.style.opacity = ".7";
+    }
+    c.onclick = () => {
+      selectedStyle = selectedStyle === st.slug ? null : st.slug;
+      chips.querySelectorAll(".chip").forEach(x => x.classList.remove("on"));
+      if (selectedStyle) c.classList.add("on");
+    };
+    chips.appendChild(c);
+  });
+  box.appendChild(chips);
+}
+
+$("styleSteps").oninput = e => $("stepVal").textContent = e.target.value;
+
+function styleRow(st) {
+  const pct = Math.round((st.progress || 0) * 100);
+  const badge = { ready: "ready", training: "training", queued: "queued",
+                  failed: "failed" }[st.status] || st.status;
+  const detail = st.status === "ready"
+    ? `${st.n_files} files · ${st.steps} steps` +
+      (st.improvement != null ? ` · effect ${st.improvement.toFixed(3)}` : "")
+    : st.status === "failed" ? (st.message || "failed")
+    : `${pct}% · ${st.message || "waiting"}`;
+
+  const row = document.createElement("div");
+  row.className = "hitem";
+  row.innerHTML = `
+    <div class="meta">
+      <div class="title"><span class="badge">${badge}</span>${st.name}</div>
+      <div class="sub">${detail}</div>
+    </div>
+    ${st.status === "ready"
+      ? `<a class="mini" style="text-decoration:none" href="/styles/${st.slug}/export"
+            download="${st.slug}.npy">Export</a>` : ""}
+    <button class="mini danger" data-act="del">Delete</button>`;
+  row.querySelector('[data-act="del"]').onclick = async () => {
+    await fetch(`/styles/${st.id}`, { method: "DELETE" });
+    loadStyles(); loadTags();
+  };
+  return row;
+}
+
+async function loadStyles() {
+  const list = $("styleList");
+  try {
+    const d = await (await fetch(API + "/styles")).json();
+
+    $("styleAccept").textContent = d.audio_supported
+      ? "— MIDI or audio recordings"
+      : "— MIDI only (audio transcription not installed on this server)";
+    $("styleFileHint").textContent =
+      `At least ${d.min_files} pieces; around ${d.recommended_files} works better. ` +
+      "With fewer, the vectors memorise one piece instead of finding what your " +
+      "pieces have in common.";
+
+    if (!d.styles.length) {
+      list.innerHTML = '<p class="hint">No styles yet. Train one on the left.</p>';
+    } else {
+      list.innerHTML = "";
+      d.styles.forEach(st => list.appendChild(styleRow(st)));
+    }
+
+    // Poll only while something is actually in flight — no idle timer.
+    const busy = d.styles.some(s => s.status === "queued" || s.status === "training");
+    clearTimeout(stylePoll);
+    if (busy) {
+      stylePoll = setTimeout(loadStyles, 3000);
+    } else if (d.styles.some(s => s.status === "ready")) {
+      loadTags();                      // refresh the chips on the Generate view
+    }
+  } catch (e) {
+    list.innerHTML = `<p class="hint">Could not load styles: ${e.message}</p>`;
+  }
+}
+
+$("trainStyle").onclick = async () => {
+  const name = $("styleName").value.trim();
+  const files = $("styleFiles").files;
+  if (!name)        { $("styleStatus").className = "status err";
+                      $("styleStatus").textContent = "Give the style a name."; return; }
+  if (!files.length){ $("styleStatus").className = "status err";
+                      $("styleStatus").textContent = "Choose some files."; return; }
+
+  setBusy(true, "Uploading…", "styleStatus", "trainStyle");
+  try {
+    const fd = new FormData();
+    fd.append("name", name);
+    fd.append("steps", $("styleSteps").value);
+    for (const f of files) fd.append("files", f);
+
+    const r = await fetch(API + "/styles", { method: "POST", body: fd });
+    if (!r.ok) throw new Error((await r.text()).slice(0, 300));
+    const d = await r.json();
+
+    setBusy(false, "", "styleStatus", "trainStyle");
+    $("styleStatus").className = "status ok";
+    $("styleStatus").textContent =
+      `Queued (position ${d.queue_position}). Training runs in the background — ` +
+      "you can keep using the app.";
+    $("styleName").value = "";
+    $("styleFiles").value = "";
+    loadStyles();
+  } catch (e) {
+    setBusy(false, "", "styleStatus", "trainStyle");
+    $("styleStatus").className = "status err";
+    $("styleStatus").textContent = String(e.message || e);
+  }
+};
+
+$("importStyle").onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const name = prompt("Name this imported style:", f.name.replace(/\.npy$/, ""));
+  if (name === null) return;
+  const fd = new FormData();
+  fd.append("name", name);
+  fd.append("file", f);
+  const r = await fetch(API + "/styles/import", { method: "POST", body: fd });
+  $("styleStatus").className = r.ok ? "status ok" : "status err";
+  $("styleStatus").textContent = r.ok ? "Imported." : (await r.text()).slice(0, 200);
+  e.target.value = "";
+  loadStyles(); loadTags();
+};

@@ -52,6 +52,28 @@ CREATE TABLE IF NOT EXISTS generations (
 );
 CREATE INDEX IF NOT EXISTS idx_user_time
     ON generations (user_id, created_at DESC);
+
+-- User-trained styles. `vectors` is the raw float32 soft prefix from
+-- lmm/style.py — about 2 KB, which is why it lives in a column rather than a
+-- file store. `status` drives the UI while a background job runs.
+CREATE TABLE IF NOT EXISTS styles (
+    id          TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    slug        TEXT NOT NULL,
+    created_at  REAL NOT NULL,
+    method      TEXT NOT NULL DEFAULT 'embedding',
+    status      TEXT NOT NULL DEFAULT 'queued',   -- queued|training|ready|failed
+    progress    REAL DEFAULT 0.0,
+    message     TEXT,
+    n_files     INTEGER DEFAULT 0,
+    steps       INTEGER DEFAULT 0,
+    final_loss  REAL,
+    improvement REAL,
+    d_model     INTEGER,
+    vectors     BLOB
+);
+CREATE INDEX IF NOT EXISTS idx_style_user ON styles (user_id, created_at DESC);
 """
 
 
@@ -160,4 +182,80 @@ def adopt(anon_id: str, user_id: str, user_name: str | None) -> int:
             "UPDATE generations SET user_id=?, user_name=? WHERE user_id=?",
             (user_id, user_name, anon_id),
         )
+    return cur.rowcount
+
+
+# --------------------------------------------------------------------------
+# styles
+# --------------------------------------------------------------------------
+
+
+def _slugify(name: str) -> str:
+    import re
+    s = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+    return s[:40] or "style"
+
+
+def create_style(user_id: str, name: str, method: str = "embedding") -> tuple[str, str]:
+    """Reserve a style row before training starts, so the UI can show progress."""
+    sid = uuid.uuid4().hex[:12]
+    slug = _slugify(name)
+    with _connect() as con:
+        # Slugs must be unique per user — they become chip labels and generation
+        # parameters, and two identical chips is a confusing UI.
+        existing = {r["slug"] for r in con.execute(
+            "SELECT slug FROM styles WHERE user_id=?", (user_id,))}
+        base, n = slug, 2
+        while slug in existing:
+            slug = f"{base}_{n}"
+            n += 1
+        con.execute(
+            "INSERT INTO styles (id,user_id,name,slug,created_at,method,status) "
+            "VALUES (?,?,?,?,?,?, 'queued')",
+            (sid, user_id, name[:60], slug, time.time(), method),
+        )
+    return sid, slug
+
+
+def update_style(sid: str, **fields) -> None:
+    if not fields:
+        return
+    cols = ", ".join(f"{k}=?" for k in fields)
+    with _connect() as con:
+        con.execute(f"UPDATE styles SET {cols} WHERE id=?",
+                    (*fields.values(), sid))
+
+
+def list_styles(user_id: str) -> list[dict]:
+    """Metadata only — the vectors are needed by the model, not the browser."""
+    with _connect() as con:
+        rows = con.execute(
+            "SELECT id,name,slug,created_at,method,status,progress,message,"
+            "n_files,steps,final_loss,improvement FROM styles "
+            "WHERE user_id=? ORDER BY created_at DESC", (user_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_style_vectors(user_id: str, slug: str) -> tuple[bytes, int] | None:
+    with _connect() as con:
+        row = con.execute(
+            "SELECT vectors,d_model FROM styles "
+            "WHERE user_id=? AND slug=? AND status='ready'", (user_id, slug)).fetchone()
+    if not row or row["vectors"] is None:
+        return None
+    return row["vectors"], row["d_model"]
+
+
+def delete_style(user_id: str, sid: str) -> bool:
+    with _connect() as con:
+        cur = con.execute("DELETE FROM styles WHERE id=? AND user_id=?", (sid, user_id))
+    return cur.rowcount > 0
+
+
+def adopt_styles(anon_id: str, user_id: str) -> int:
+    if anon_id == user_id:
+        return 0
+    with _connect() as con:
+        cur = con.execute("UPDATE styles SET user_id=? WHERE user_id=?",
+                          (user_id, anon_id))
     return cur.rowcount

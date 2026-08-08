@@ -142,8 +142,10 @@ async def callback(request: Request, code: str = "", state: str = ""):
     anon = request.session.get("anon_id")
     if anon:
         moved = store.adopt(anon, user["id"], user["name"])
+        moved_styles = store.adopt_styles(anon, user["id"])
         request.session.pop("anon_id", None)
-        print(f"adopted {moved} anonymous generations for {user['name']}")
+        print(f"adopted {moved} generations and {moved_styles} styles "
+              f"for {user['name']}")
 
     request.session["user"] = user
     return RedirectResponse("/")

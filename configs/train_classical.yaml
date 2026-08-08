@@ -20,9 +20,14 @@
 #     explicitly costs nothing and makes the config honest about what is being
 #     trained. INFILL_SPAN still works and powers the editor's regenerate.
 #
-#   batch_size 16 -> 6, grad_accum 2 -> 5
-#     Attention memory grows with the square of sequence length; 2048 tokens
-#     will OOM a T4 at batch 16. Effective batch is 30, close to before.
+#   batch_size 16 -> 4, grad_accum 2 -> 8, grad_checkpoint on
+#     Attention memory grows with the SQUARE of sequence length, and a T4 is
+#     sm_75 — below the sm_80 that Flash Attention needs. So PyTorch falls back
+#     to the math backend and materialises the whole
+#     batch x heads x 2048 x 2048 score matrix, per layer. Gradient
+#     checkpointing recomputes activations in the backward pass instead of
+#     holding them: ~30% slower, and the difference between training and an
+#     OutOfMemoryError. Effective batch stays 32.
 #
 #   max_steps 30000 -> 80000
 #     "Push for the best free-tier result" means multiple sessions. Rerun with
@@ -38,8 +43,8 @@ seed: 0
 val_frac: 0.05
 
 max_seq_len: 2048
-batch_size: 6
-grad_accum: 5
+batch_size: 4
+grad_accum: 8
 num_workers: 2
 
 lr: 2.5e-4              # slightly lower than the general config: bigger model,
@@ -73,3 +78,4 @@ model:
   d_ff: 2048
   dropout: 0.1
   tie_embeddings: true
+  grad_checkpoint: true    # required on a T4 at this context length

@@ -19,9 +19,15 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import os
 import time
 from dataclasses import asdict
 from pathlib import Path
+
+# Must be set before torch initialises its CUDA allocator. Reduces the
+# fragmentation that makes long-context training OOM after running fine for
+# hundreds of steps.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import torch
 import yaml
@@ -101,7 +107,9 @@ def main() -> None:
         **cfg.get("model", {}),
     )
     model = build_model(**{**asdict(mcfg), "vocab_size": mcfg.vocab_size}).to(device)
-    print(f"parameters: {model.num_params():,}")
+    print(f"parameters: {model.num_params():,}"
+          f"  seq_len {mcfg.max_seq_len}"
+          f"  grad_checkpoint {'on' if mcfg.grad_checkpoint else 'off'}")
 
     # Weight decay on matrices only. Applying it to norms and embeddings is a
     # common, quiet bug that costs you a bit of quality for no reason.
@@ -123,16 +131,27 @@ def main() -> None:
         step = state["step"]
         print(f"resumed at step {step}")
 
-    # Free Colab gives you a T4 (Turing, sm_75), which has NO bfloat16 support.
-    # Asking for bf16 there either errors or silently falls back to something
-    # slow. Pick the dtype the hardware actually has, and only use a gradient
-    # scaler for fp16 — bf16 has the exponent range to not need one.
+    # Pick the precision the hardware actually has.
+    #
+    # Do NOT use torch.cuda.is_bf16_supported() for this. Recent PyTorch returns
+    # True on a T4 because it counts *emulated* bf16 — which is slower and uses
+    # more memory than fp16, the opposite of what you want on the one GPU where
+    # memory is tight. Ask for the compute capability instead: real bf16 arrived
+    # with Ampere (8.0); a T4 is 7.5.
     use_amp = device == "cuda"
-    amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) \
-        else torch.float16
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp and amp_dtype is torch.float16)
     if use_amp:
-        print(f"mixed precision: {amp_dtype} on {torch.cuda.get_device_name(0)}")
+        major, minor = torch.cuda.get_device_capability()
+        amp_dtype = torch.bfloat16 if major >= 8 else torch.float16
+        name = torch.cuda.get_device_name(0)
+        print(f"mixed precision: {str(amp_dtype).split('.')[-1]} "
+              f"on {name} (sm_{major}{minor})")
+        if major < 8:
+            print("  note: no Flash Attention below sm_80, so attention falls back "
+                  "to the math backend.\n  grad_checkpoint: true in the config is "
+                  "what keeps long contexts in memory here.")
+    else:
+        amp_dtype = torch.float16
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp and amp_dtype is torch.float16)
 
     log_path = out_dir / "log.csv"
     if not log_path.exists():
@@ -153,9 +172,25 @@ def main() -> None:
                 g["lr"] = lr
 
             x, m = x.to(device), m.to(device)
-            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-                _, loss, _ = model(x, targets=x, loss_mask=m)
-            scaler.scale(loss / accum).backward()
+            try:
+                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
+                    _, loss, _ = model(x, targets=x, loss_mask=m)
+                scaler.scale(loss / accum).backward()
+            except torch.OutOfMemoryError:
+                # A bare OOM traceback tells you nothing about which knob to turn.
+                print("\n" + "=" * 70)
+                print("CUDA OUT OF MEMORY")
+                print(f"  current: batch_size {cfg['batch_size']}, "
+                      f"grad_accum {accum}, max_seq_len {cfg['max_seq_len']}, "
+                      f"grad_checkpoint {mcfg.grad_checkpoint}")
+                print("\n  Fix in this order — each keeps the effective batch the same:")
+                if not mcfg.grad_checkpoint:
+                    print("    1. model.grad_checkpoint: true   <- do this first, biggest win")
+                print("    2. halve batch_size, double grad_accum")
+                print("    3. max_seq_len 2048 -> 1536 (costs musical context)")
+                print("\n  Then rerun with --resume; nothing is lost.")
+                print("=" * 70)
+                raise
             running += float(loss.detach())
 
             if (step + 1) % accum == 0:
