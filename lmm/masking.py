@@ -81,8 +81,11 @@ def track_spans(body: list[int], tok: LMMTokenizer) -> list[tuple[int, int]]:
     return spans
 
 
+UNCOND_PROB = 0.15
+
+
 def drop_controls(prefix: list[int], tok: LMMTokenizer, rng: random.Random,
-                  p: float) -> list[int]:
+                  p: float, uncond_prob: float = UNCOND_PROB) -> list[int]:
     """Randomly remove control tokens.
 
     Why this matters more than it looks: dropping controls during training does
@@ -95,7 +98,26 @@ def drop_controls(prefix: list[int], tok: LMMTokenizer, rng: random.Random,
          adherence into strong tag adherence — for free, at sampling time.
 
     Skip this and your tag selector will feel like it does nothing.
+
+    TWO mechanisms, and the second one is not optional
+    --------------------------------------------------
+    Per-token dropout alone is a trap. With three tag namespaces at p=0.12, the
+    chance that ALL of them get dropped is 0.12^3 = 0.17% — so the model
+    effectively never sees a fully tag-free prompt. Then:
+
+      * "Create" with no chips selected is a state the model has seen in 1 of
+        every 500 examples. The output is out-of-distribution garbage.
+      * Classifier-free guidance is built on a genuine unconditional
+        distribution. If that mode was never trained, the `uncond` branch is
+        also garbage, and steering computes a difference between two kinds of
+        noise.
+
+    So a fixed share of examples drop EVERY control token together. That share
+    is the real unconditional mode, and it has to be trained deliberately.
     """
+    if rng.random() < uncond_prob:
+        return [t for t in prefix if t == tok.bos_id]
+
     out = []
     for t in prefix:
         if t == tok.bos_id:

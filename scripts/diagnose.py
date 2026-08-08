@@ -101,6 +101,38 @@ def main() -> None:
             print("    corpus is healthy — so the tokenizer and decoder both work.")
             print("    first 20 stored tokens:", token_names(tok, real[:24]))
 
+    # ---- A2: do the CHECKPOINT and the TOKENIZER agree? ------------------
+    # Vocabulary *size* matching proves nothing — two tokenizers built with the
+    # same settings but different BPE runs have identical sizes and completely
+    # different id->token maps. Then every generated id decodes to the wrong
+    # token and the output looks like structured nonsense.
+    #
+    # Teacher-forcing separates this cleanly. Feed a real stored sequence and
+    # compute the loss: if it lands near the training loss, the two agree. If it
+    # is near ln(vocab), the model is being read through the wrong dictionary.
+    if args.shards:
+        import math
+
+        import torch
+
+        x = torch.tensor([real[: min(len(real), model.cfg.max_seq_len)]],
+                         dtype=torch.long, device=args.device)
+        m = torch.ones_like(x, dtype=torch.bool)
+        with torch.no_grad():
+            _, loss, _ = model(x, targets=x, loss_mask=m)
+        loss = float(loss)
+        chance = math.log(tok.vocab_size)
+        print(f"\n[A2] ALIGNMENT: teacher-forced loss on real corpus data = {loss:.3f}"
+              f"   (random guessing would be {chance:.2f})")
+        if loss > chance * 0.75:
+            print("     ^^ MISMATCH. This checkpoint was NOT trained with this")
+            print("        tokenizer. Same vocab size, different id mapping —")
+            print("        rebuild the corpus and retrain, or restore the")
+            print("        tokenizer directory that was saved with this run.")
+            return
+        print("     checkpoint and tokenizer agree — the model really has learned"
+              " this data.")
+
     # ---- B: what does the MODEL emit? ------------------------------------
     prompt = prompt_continue(tok, {}, start_family="piano")
     out = generate(model, tok, prompt, max_new_tokens=args.max_new,
@@ -120,26 +152,53 @@ def main() -> None:
     for k, v in hist.most_common(12):
         print(f"      {k:<16} {v:>5}  {100*v/max(1,len(names)):5.1f}%")
 
+    # ---- C: does a REAL tag rescue it? -----------------------------------
+    # A tag-free prompt can be deeply out-of-distribution: with per-token
+    # control dropout only, "all tags absent" is a state the model has barely
+    # ever seen. If tagged generation works and untagged does not, that is the
+    # cause — not the grammar.
+    tagged_notes = None
+    ns = tok.tag_vocab.namespaces
+    if ns:
+        first_ns = sorted(ns)[0]
+        tag = {first_ns: ns[first_ns][0]}
+        p2 = prompt_continue(tok, tag, start_family="piano")
+        o2 = generate(model, tok, p2, max_new_tokens=args.max_new,
+                      temperature=args.temperature, top_p=args.top_p,
+                      guidance=1.0, device=args.device)
+        s2 = tok.decode_ids(o2)
+        tagged_notes = sum(len(t.notes) for t in s2.tracks)
+        print(f"\n[C] WITH A REAL TAG {tag}: {len(o2)-len(p2)} tokens "
+              f"-> {tagged_notes} notes")
+
     # ---- verdict ---------------------------------------------------------
     print("\n--- verdict ---")
-    pitch = hist.get("Pitch", 0) + hist.get("PitchDrum", 0)
+    pitch = hist.get("Pitch", 0)
+    drum = hist.get("PitchDrum", 0)
+
     if n_notes > 0:
         print("Generation works. If it sounds bad, that is training time, not a bug.")
+    elif tagged_notes:
+        print("Untagged generation fails but TAGGED generation works.")
+        print("Cause: the fully-unconditional state was never really trained.")
+        print("Fix: the updated masking.py drops ALL control tokens on 15% of")
+        print("examples. Resume training and it corrects within a few thousand")
+        print("steps. Meanwhile, always pass a real --tags value.")
+    elif drum > pitch and drum > 0.2 * len(names):
+        print("The model is emitting PitchDrum tokens on a corpus that has no")
+        print("drums. That is not an unlearned grammar — it means the sampled")
+        print("ids are being read against the wrong part of the vocabulary.")
+        print("Check the [A2] alignment number above.")
     elif pitch == 0:
-        print("The model emits NO Pitch tokens at all — it has not learned the")
-        print("note grammar yet. Almost always: not enough training steps.")
+        print("No Pitch tokens at all — the note grammar is not learned yet.")
+        print("Usually just not enough training steps.")
     elif hist.get("Velocity", 0) < pitch * 0.5 or hist.get("Duration", 0) < pitch * 0.5:
-        print("Pitch tokens appear, but Velocity/Duration do not follow them.")
-        print("REMI needs Pitch->Velocity->Duration in order; miditok silently")
-        print("drops incomplete notes. The model has not learned the grammar —")
-        print("more steps, or check sampling is not filtering too aggressively")
-        print("(try --top-p 1.0 --temperature 1.0).")
-    elif hist.get("Bar", 0) == 0 and hist.get("Position", 0) == 0:
-        print("No Bar/Position tokens — nothing has a time to be placed at, so")
-        print("every note is dropped. The model never learned to open a piece.")
+        print("Pitch appears but Velocity/Duration do not follow. REMI needs")
+        print("Pitch->Velocity->Duration in order; miditok silently drops")
+        print("incomplete notes. More steps, or try --top-p 1.0.")
     else:
-        print("Tokens look structurally plausible but still decode to nothing.")
-        print("Send this whole output to Claude — this is a decoder-layout bug.")
+        print("Tokens look plausible but decode to nothing. Send this whole")
+        print("output to Claude — that would be a decoder-layout bug.")
 
 
 if __name__ == "__main__":
