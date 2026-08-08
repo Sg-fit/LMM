@@ -92,6 +92,7 @@ app.add_middleware(
 app.include_router(auth.router)
 
 MODEL = TOK = None
+STORE_OK = True
 
 
 # --------------------------------------------------------------------------
@@ -122,7 +123,17 @@ def _fetch_from_hub() -> Path | None:
 @app.on_event("startup")
 def _load():
     global MODEL, TOK
-    store.init()
+
+    # History is a nice-to-have; generation is the product. If the database
+    # cannot be opened, say so and carry on rather than refusing to boot.
+    global STORE_OK
+    try:
+        store.init()
+        STORE_OK = True
+        print(f"history db: {store.DB_PATH}")
+    except Exception as e:
+        STORE_OK = False
+        print(f"WARNING: history disabled ({type(e).__name__}: {e})")
 
     ckpt = _fetch_from_hub() or CKPT
     tok_dir = Path(TOKENIZER_DIR) if TOKENIZER_DIR else (
@@ -146,10 +157,14 @@ def _load():
         print("  Or serve one from Hugging Face:  LMM_HF_REPO=you/lmm-model")
         print("=" * 70)
 
-    orphans = jobs.reset_orphans()
-    if orphans:
-        print(f"marked {orphans} interrupted style job(s) as failed")
-    jobs.start()
+    if STORE_OK:
+        try:
+            orphans = jobs.reset_orphans()
+            if orphans:
+                print(f"marked {orphans} interrupted style job(s) as failed")
+            jobs.start()
+        except Exception as e:
+            print(f"WARNING: style job worker not started ({e})")
 
     print(f"sign-in: {'Hugging Face OAuth' if auth.oauth_configured() else 'anonymous only'}")
     print(f"audio transcription: {'available' if transcribe.available() else 'not installed'}")
@@ -188,8 +203,14 @@ def _respond(request: Request, ids: list[int], mode: str,
     three near-identical copies of the same six lines.
     """
     data, n_notes = _ids_to_bytes(ids)
-    user = current_user(request)
-    gid = store.save(user["id"], user.get("name"), mode, data, tags, params, n_notes)
+    gid = ""
+    if STORE_OK:
+        try:
+            user = current_user(request)
+            gid = store.save(user["id"], user.get("name"), mode, data, tags,
+                             params, n_notes)
+        except Exception as e:
+            print(f"history write failed: {e}")
     return Response(
         content=data,
         media_type="audio/midi",
@@ -439,6 +460,8 @@ def regenerate_span(
 
 @app.get("/history")
 def history(request: Request, limit: int = 100):
+    if not STORE_OK:
+        return {"user": current_user(request), "items": [], "disabled": True}
     user = current_user(request)
     return {"user": user, "items": store.list_for(user["id"], limit)}
 
@@ -488,6 +511,10 @@ STYLE_DIR = Path(os.environ.get("LMM_STYLE_WORKDIR", "data/style_uploads"))
 
 @app.get("/styles")
 def styles_list(request: Request):
+    if not STORE_OK:
+        return {"styles": [], "queue": 0, "min_files": MIN_FILES,
+                "recommended_files": RECOMMENDED_FILES,
+                "audio_supported": transcribe.available(), "disabled": True}
     user = current_user(request)
     return {
         "styles": store.list_styles(user["id"]),

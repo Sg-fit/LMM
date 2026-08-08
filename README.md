@@ -76,7 +76,7 @@ uvicorn api.main:app --port 8000
 ```
 
 Training on a free Colab GPU: **[`notebooks/02_train_colab.ipynb`](notebooks/02_train_colab.ipynb)**.
-Deploying a public URL on Hugging Face Spaces: **[DEPLOY.md](DEPLOY.md)**.
+Deploying a public URL (Google Cloud Run): **[DEPLOY.md](DEPLOY.md)**.
 
 ## Layout
 
@@ -106,9 +106,9 @@ api/jobs.py       one background worker for style training
 web/index.html    the front end — single file, no build step, no framework
 scripts/          run_demo.py, generate.py, make_demo_midi.py
 notebooks/        01_explore_midi.ipynb, 02_train_colab.ipynb, 03_train_styles.ipynb
-Dockerfile        Hugging Face Spaces (Docker SDK), CPU-only torch
+Dockerfile        one image for Cloud Run and HF Spaces; CPU-only torch
 SETUP.md          Windows setup + troubleshooting
-DEPLOY.md         publishing model + Space to Hugging Face
+DEPLOY.md         publishing the model, then deploying to Cloud Run
 ```
 
 ## The four decisions worth knowing about

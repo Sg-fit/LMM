@@ -32,7 +32,34 @@ import time
 import uuid
 from pathlib import Path
 
-DB_PATH = Path(os.environ.get("LMM_DB", "data/history.db"))
+def _default_db_path() -> Path:
+    """Pick a database location that is actually writable.
+
+    Cloud Run (and any read-only container) will not let us create
+    `data/history.db` next to the code. Without this the startup event raises,
+    uvicorn never binds the port, and the platform reports only "the container
+    failed to start and listen on PORT" — which points at networking and sends
+    you looking in completely the wrong place.
+    """
+    explicit = os.environ.get("LMM_DB")
+    if explicit:
+        return Path(explicit)
+
+    candidate = Path("data/history.db")
+    try:
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        probe = candidate.parent / ".write_test"
+        probe.touch()
+        probe.unlink()
+        return candidate
+    except OSError:
+        # Read-only app directory: use the writable scratch space instead.
+        # History then lives only as long as the instance, which is already
+        # true on any scale-to-zero platform.
+        return Path("/tmp/lmm/history.db")
+
+
+DB_PATH = _default_db_path()
 
 # Generous, but stops one runaway user filling the disk.
 MAX_ITEMS_PER_USER = int(os.environ.get("LMM_MAX_HISTORY", "200"))

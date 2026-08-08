@@ -1,9 +1,7 @@
-# Hugging Face Spaces (Docker SDK). Also runs locally:
-#     docker build -t lmm . && docker run -p 7860:7860 -e LMM_HF_REPO=you/lmm-model lmm
+# One image, two targets: Hugging Face Spaces and Google Cloud Run.
 #
-# CPU-only torch on purpose. The model is ~25M parameters and runs fine on CPU,
-# which is what makes a free Space viable. The CUDA build would add ~2GB to the
-# image for nothing.
+# CPU-only torch on purpose. The model is ~35M parameters and runs fine on CPU,
+# which is what keeps hosting free. The CUDA build would add ~2GB for nothing.
 
 FROM python:3.11-slim
 
@@ -11,8 +9,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential git \
     && rm -rf /var/lib/apt/lists/*
 
-# Spaces runs containers as uid 1000. Writing as root here would leave the HF
-# cache unwritable at runtime, and the model download would fail at boot.
+# HF Spaces runs containers as uid 1000. Cloud Run does not care, but running
+# as a non-root user is good practice either way, and it keeps the HF cache
+# writable at runtime.
 RUN useradd -m -u 1000 user
 USER user
 ENV PATH=/home/user/.local/bin:$PATH \
@@ -30,9 +29,50 @@ RUN pip install --no-cache-dir --user \
 
 COPY --chown=user . .
 
-# Set LMM_HF_REPO in the Space's Settings -> Variables to point at your model
-# repo. Without it the app still starts and serves the UI, but generation 503s.
-ENV LMM_CKPT=out/run1/last.pt
+# --- bake the model into the image (Cloud Run) -----------------------------
+# Cloud Run instances are ephemeral and scale to zero, so downloading 400MB of
+# weights on every cold start would make the first request after idle painfully
+# slow. Baking them in trades image size for cold-start latency, which is the
+# right way round for a demo someone opens once.
+#
+# The download happens on Google's build machines, so the weights never cross
+# your own connection — useful when huggingface.co is unreachable locally.
+#
+#     gcloud run deploy --build-arg LMM_MODEL_REPO=Lokizm/lmm-model ...
+#
+# Leave it empty and the image stays small; set LMM_HF_REPO at runtime instead
+# to download at boot (what HF Spaces does).
+# The repo id comes from a plain file, NOT a build argument.
+#
+# `gcloud run deploy --source` has no --build-arg, and --set-build-env-vars
+# sets build *environment variables*, which a Dockerfile ARG never sees. The
+# result is a silent no-op: the build succeeds, nothing is baked in, and the
+# service boots with no model. A committed file works with every builder and
+# is visible in the repo, so nobody has to remember a flag.
+#
+#     echo "Lokizm/lmm-model" > MODEL_REPO
+#
+# ARG still works if your builder supports it, and takes precedence.
+ARG LMM_MODEL_REPO=""
+RUN REPO="${LMM_MODEL_REPO}"; \
+    if [ -z "$REPO" ] && [ -f MODEL_REPO ]; then REPO="$(tr -d '[:space:]' < MODEL_REPO)"; fi; \
+    if [ -n "$REPO" ]; then \
+      echo "baking in model from: $REPO" && \
+      python -c "from huggingface_hub import snapshot_download; \
+                 snapshot_download('$REPO', local_dir='out/run1')" && \
+      ls -lh out/run1 out/run1/tokenizer ; \
+    else \
+      echo "NO MODEL BAKED IN — create a MODEL_REPO file or set LMM_HF_REPO at runtime" ; \
+    fi
 
+# Do NOT set `ENV PORT` here.
+#
+# Cloud Run injects PORT=8080, but an ENV baked into the image wins over it —
+# so the app binds 7860, Cloud Run health-checks 8080, and you get
+# "the container failed to start and listen on the port defined by PORT",
+# which reads like a networking fault and is nothing of the kind.
+#
+# With no ENV: Cloud Run sets PORT=8080 and we use it; HF Spaces sets nothing
+# and we fall back to 7860. One CMD, both platforms, no image-level default.
 EXPOSE 7860
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "7860"]
+CMD ["sh", "-c", "uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-7860}"]

@@ -1,151 +1,214 @@
-# Deploying to Hugging Face Spaces (free)
+# Deploying
 
-End result: a public URL you can send to anyone — your music teacher, a workshop
-attendee, a college application. No credit card, no server to maintain.
+End result: a public URL anyone can open, that stays up when your laptop is off.
 
-The split matters and is worth understanding:
+**Google Cloud Run is the recommended target.** Hugging Face moved Docker Spaces
+to paid plans, so the free HF route no longer exists. Cloud Run's free tier
+comfortably covers a demo and a workshop, scales to zero when nobody is using
+it, and — usefully — its build machines can reach huggingface.co even when your
+own network cannot, so the model weights never cross your connection.
 
-| Repo | Holds | Why separate |
-|---|---|---|
-| **Space** (`you/lmm`) | the code + `Dockerfile` | rebuilt on every push |
-| **Model** (`you/lmm-model`) | `last.pt` + `tokenizer/` | weights are tens of MB and change every training run; they do not belong in git |
-
-The Space downloads the model at boot and caches it. That way retraining means
-re-uploading one file, not rebuilding the app.
+| | Cloud Run | HF Space | laptop + tunnel |
+|---|---|---|---|
+| cost | free at this scale | needs paid plan | free |
+| card required | yes (identity only) | yes | no |
+| up when laptop is off | yes | yes | no |
+| setup | ~30 min | ~15 min | ~5 min |
 
 ---
 
-## 1. Publish the model
+## Part 1 — publish the model to Hugging Face
 
-Cell 9 of `notebooks/02_train_colab.ipynb` does this. Or manually:
+The weights live in a **model repo**, separate from the code. They are ~400 MB,
+they change every training run, and they do not belong in git.
+
+Do this from **Colab**, not your laptop — Colab's network reaches HF reliably,
+and a CPU runtime works even with your GPU quota exhausted.
 
 ```python
+from google.colab import drive
+drive.mount('/content/drive')
+
 from huggingface_hub import HfApi, login
-login()                                    # a WRITE token
+login()                      # paste an hf_... WRITE token
+
 api = HfApi()
-api.create_repo("you/lmm-model", exist_ok=True)
-api.upload_file(path_or_fileobj="out/run1/last.pt",
-                path_in_repo="last.pt", repo_id="you/lmm-model")
-api.upload_folder(folder_path="data/processed/tokenizer",
-                  path_in_repo="tokenizer", repo_id="you/lmm-model")
+api.create_repo("Lokizm/lmm-model", exist_ok=True)
+api.upload_file(path_or_fileobj='/content/drive/MyDrive/LMM/classical/last.pt',
+                path_in_repo='last.pt', repo_id="Lokizm/lmm-model")
+api.upload_folder(folder_path='/content/drive/MyDrive/LMM/processed_classical/tokenizer',
+                  path_in_repo='tokenizer', repo_id="Lokizm/lmm-model")
 ```
 
-**Upload the tokenizer too.** `checkpoint.py` compares vocabulary sizes and
-refuses to load on a mismatch — deliberately, because a mismatched tokenizer
-produces confident-looking garbage instead of an error. If the Space logs say
-`vocab mismatch`, you uploaded a tokenizer from a different corpus build.
+**Upload the tokenizer as well as the checkpoint.** `checkpoint.py` compares
+vocabulary sizes and refuses to load a mismatch — deliberately, because the
+alternative is confident-sounding garbage with no error. Make the repo
+**public**, or the build cannot read it without extra credentials.
 
-## 2. Create the Space
+Verify at `https://huggingface.co/Lokizm/lmm-model/tree/main`: you want
+`last.pt` and a `tokenizer/` folder with two JSON files.
 
-huggingface.co → New Space:
+---
 
-- **SDK:** Docker
-- **Hardware:** CPU basic (free) — correct for a 25M model
-- **Visibility:** Public
+## Part 2 — deploy to Cloud Run
 
-## 3. Push the code
+### 2.1 Install the gcloud CLI
 
-```bash
+<https://cloud.google.com/sdk/docs/install> — Windows installer, then reopen
+PowerShell.
+
+```powershell
+gcloud init
+gcloud auth login
+```
+
+### 2.2 Create a project and enable billing
+
+```powershell
+gcloud projects create lmm-app-<something-unique>
+gcloud config set project lmm-app-<something-unique>
+```
+
+Attach a billing account at <https://console.cloud.google.com/billing>. A card
+is required for identity even though this workload stays inside the free tier.
+Set a budget alert at $1 while you are there — it costs nothing and means you
+find out immediately if something unexpected starts running.
+
+```powershell
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
+```
+
+### 2.3 Deploy
+
+One command builds the image on Google's machines and deploys it:
+
+```powershell
 cd C:\Coding\LMM
-git init
-git add .
-git commit -m "LMM"
-git remote add space https://huggingface.co/spaces/you/lmm
-git push space main
+
+gcloud run deploy lmm `
+  --source . `
+  --region us-central1 `
+  --allow-unauthenticated `
+  --memory 2Gi `
+  --cpu 2 `
+  --timeout 300 `
+  --concurrency 4 `
+  --max-instances 3 `
+  --set-build-env-vars LMM_MODEL_REPO=Lokizm/lmm-model `
+  --set-env-vars LMM_SECRET=<any-long-random-string>
 ```
 
-If git asks for a password, use a HF **access token**, not your account password.
+Only your source is uploaded — a few hundred KB. Torch and the model are pulled
+by the builder, not by you. First build takes 8–12 minutes; later ones are
+faster thanks to layer caching.
 
-## 4. Turn on sign-in (optional)
+Why these numbers:
 
-Add this to the top of the Space's `README.md`, in the YAML header:
+- **`--memory 2Gi`** — torch plus a 35M model needs well over 1 GB. At 512 MB
+  the container is killed during startup with an unhelpful message.
+- **`--cpu 2`** — generation is CPU-bound. One vCPU roughly doubles the wait.
+- **`--timeout 300`** — a 1200-token generation can take a minute or two. The
+  default 60 s would cut long requests off mid-way.
+- **`--concurrency 4`** — CPU inference does not share well. Letting 80 requests
+  onto one instance makes everyone slow instead of starting a second instance.
+- **`--max-instances 3`** — a hard ceiling on spend. Without it, a burst of
+  traffic can scale further than you intended.
 
-```yaml
----
-title: Large Music Model
-sdk: docker
-app_port: 7860
-hf_oauth: true
----
+When it finishes it prints a URL like `https://lmm-xxxxx-uc.a.run.app`. That is
+your public link.
+
+### 2.4 Check it
+
+Watch the startup logs:
+
+```powershell
+gcloud run services logs read lmm --region us-central1 --limit 30
 ```
 
-That single line is all "Sign in with Hugging Face" needs — Spaces injects the
-client id and secret as environment variables, and `api/auth.py` picks them up.
-You never handle a password, and you never store an email address. If your
-workshop involves under-18s, that is a materially better position than rolling
-your own accounts.
+You want `loaded /home/user/app/out/run1/last.pt (35,118,080 params)`.
 
-Leave it out and the app still works: everyone gets an anonymous session with
-its own history, tied to their browser.
+If instead you see the big `NO MODEL LOADED` banner, the build-time download did
+not happen — check that `LMM_MODEL_REPO` was passed as a **build** env var
+(`--set-build-env-vars`, not `--set-env-vars`) and that the model repo is public.
 
-## 5. Point the Space at the model
+### 2.5 Redeploying
 
-Space → Settings → **Variables and secrets** → New variable:
+After retraining, re-upload the weights to HF and run the same deploy command.
+To change only a runtime setting, no rebuild is needed:
 
+```powershell
+gcloud run services update lmm --region us-central1 --memory 4Gi
 ```
-LMM_HF_REPO = you/lmm-model
-```
-
-Also add a **secret** named `LMM_SECRET` (any long random string). It signs the
-session cookie. Without it a new one is generated at every restart, which
-silently logs everyone out and orphans their history.
-
-### History and the ephemeral disk
-
-A free Space's filesystem resets on every restart and rebuild, so `history.db`
-does not survive. Three options:
-
-| | |
-|---|---|
-| Accept it | History works within a session. Fine for a workshop or a demo |
-| Persistent storage | A paid Space add-on. Then set `LMM_DB=/data/history.db` |
-| HF Dataset backend | Free and durable, more moving parts |
-
-Pick one deliberately and say which in your write-up.
-
-The Space rebuilds (3–6 min, mostly installing torch). Watch the **Logs** tab —
-you want to see:
-
-```
-downloading model from you/lmm-model …
-loaded .../last.pt (25,479,680 params)
-```
-
-Then open the Space URL. The UI is served at `/`, the API docs at `/docs`.
 
 ---
 
-## Troubleshooting
+## Costs, honestly
 
-**"no checkpoint … generation endpoints will 503"** — `LMM_HF_REPO` is unset or
-misspelled, or the model repo is private and the Space has no token. Either make
-the model repo public, or add `HF_TOKEN` as a Space *secret*.
+The free tier gives 2 million requests, 360,000 GiB-seconds of memory and
+180,000 vCPU-seconds per month. At 2 GiB and 2 vCPU, one instance-second costs
+2 GiB-s and 2 vCPU-s, so the vCPU allowance runs out first — around **25 hours**
+of actual compute per month. Since Cloud Run only bills while a request is being
+served and scales to zero in between, a demo and a workshop use a tiny fraction
+of that.
 
-**`vocab mismatch: checkpoint expects N, tokenizer has M`** — the tokenizer in
-the model repo is from a different corpus build than the checkpoint. Re-upload
-the tokenizer directory that sat next to that training run.
+The thing that would break this is `--min-instances 1` (keeping an instance warm
+to avoid cold starts). That bills 24/7 and blows through the free tier in about
+a day. Leave it at zero and accept the cold start.
 
-**Build times out or runs out of disk** — you probably committed `data/` or
-`out/`. Check that `.gitignore` is present and `git ls-files | wc -l` is around
-30, not thousands.
-
-**First request is slow, later ones are fast** — normal. Free Spaces sleep after
-inactivity and cold-start on the next visit. Before a live demo, open the URL a
-minute early to wake it.
-
-**Playback silent, piano roll fine** — the CDN player library was blocked by the
-network. The app tells the user this and the piano roll and download still work.
-For a demo on locked-down school wifi, plan to show the roll and download the
-MIDI rather than relying on in-browser audio.
+**Cold start is roughly 10–20 seconds** after idle, because the container has to
+start and load the model. Open the URL a minute before any live demo.
 
 ---
 
-## Before you share it publicly
+## History and the ephemeral disk
 
-State on the page or in the Space README what the model was trained on and under
-what license. If it is MAESTRO, that is CC BY-NC-SA 4.0 and non-commercial — say
-so. If you later train on Lakh, read the licensing section of `data/tags.py` and
-make a deliberate call.
+`history.db` lives on the container filesystem, which Cloud Run discards when an
+instance shuts down. So history survives within a session and disappears when
+the service scales to zero.
 
-This costs you two sentences and is the kind of thing a reader who knows the
-field will notice.
+Options, in order of effort:
+
+1. Accept it. Fine for a workshop, fine for a demo.
+2. Mount a Cloud Storage bucket with `--add-volume` and point `LMM_DB` at it.
+3. Move the store to Firestore.
+
+Pick one deliberately and say which in your write-up. "I knew the disk was
+ephemeral and accepted it" reads very differently from not having considered it.
+
+---
+
+## Before sharing it publicly
+
+State what the model was trained on and under what licence. MAESTRO is
+CC BY-NC-SA 4.0 and non-commercial — say so. Two sentences, and exactly the kind
+of thing a reader who knows the field will notice.
+
+---
+
+## Appendix: Hugging Face Spaces
+
+Still the least work **if you have a paid plan**. The Dockerfile serves both
+targets — HF injects nothing, so the image falls back to `PORT=7860`.
+
+1. Add `hf_oauth: true` to the YAML header already at the top of `README.md` to
+   enable "Sign in with Hugging Face".
+2. `git push` this repo to your Space.
+3. Space → Settings → Variables: `LMM_HF_REPO=Lokizm/lmm-model`, and a secret
+   `LMM_SECRET`.
+
+Here the model downloads at **boot** rather than being baked in, which is why
+`LMM_HF_REPO` is a runtime variable while Cloud Run uses a build argument.
+
+## Appendix: laptop + Cloudflare Tunnel
+
+Zero cost, no card, ~5 minutes. Good for a workshop, useless once the laptop
+closes.
+
+```powershell
+uvicorn api.main:app --port 8000
+# in a second terminal, after installing cloudflared:
+cloudflared tunnel --url http://localhost:8000
+```
+
+It prints a public `https://....trycloudflare.com` URL that forwards to your
+machine.
