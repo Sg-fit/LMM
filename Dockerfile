@@ -10,9 +10,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # HF Spaces runs containers as uid 1000. Cloud Run does not care, but running
-# as a non-root user is good practice either way, and it keeps the HF cache
-# writable at runtime.
-RUN useradd -m -u 1000 user
+# as a non-root user is good practice either way.
+#
+# The mkdir + chown before USER is not optional. `WORKDIR` creates its
+# directory as ROOT even when it comes after `USER user`, so you end up with
+# user-owned files inside a root-owned directory. Everything looks fine until
+# a later step tries to CREATE something there, and then you get
+# "PermissionError: [Errno 13] Permission denied: '/home/user/app'" from
+# whatever unlucky command happened to be first.
+RUN useradd -m -u 1000 user \
+ && mkdir -p /home/user/app \
+ && chown -R user:user /home/user
 USER user
 ENV PATH=/home/user/.local/bin:$PATH \
     HOME=/home/user \

@@ -1,0 +1,25 @@
+# Keep the build context tiny and reproducible.
+#
+# Docker ignores .gitignore, so without this file a local `gcloud run deploy
+# --source .` would upload out/ (a 400MB checkpoint) and .venv/ (a couple of
+# GB) to Cloud Build — slow, expensive, and it can shadow the model the build
+# is supposed to download itself.
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+out/
+data/raw*/
+data/processed*/
+data/style_uploads/
+*.db
+*.pt
+*.ckpt
+*.mid
+*.midi
+*.npy
+
+.git/
+.ipynb_checkpoints/
+notebooks/
