@@ -105,17 +105,41 @@ def drop_controls(prefix: list[int], tok: LMMTokenizer, rng: random.Random,
     return out
 
 
-def crop_body(body: list[int], budget: int, rng: random.Random) -> list[int]:
-    """Take a random window when a piece is longer than the context window.
+FROM_START_PROB = 0.3
 
-    Random (rather than always-from-the-start) cropping means the model sees
-    middles and endings of pieces during training, not just openings. Without
-    it, the model becomes very good at bar 1 and hopeless at bar 40.
+
+def crop_body(body: list[int], budget: int, rng: random.Random,
+              from_start_prob: float = FROM_START_PROB) -> tuple[list[int], bool]:
+    """Window a piece that is longer than the context. Returns (body, at_start).
+
+    Random cropping means the model sees middles and endings, not just
+    openings — without it, it is great at bar 1 and hopeless at bar 40.
+
+    But *purely* random cropping has the opposite failure, and it is worse
+    because it is invisible until you try to use the model. On a corpus of long
+    pieces (MAESTRO performances are thousands of tokens) every single training
+    example starts mid-phrase, so the model NEVER sees how a piece begins.
+    Then you ask it to generate from a bare `<TRACK><PROG>` and it is in a state
+    it has never encountered — the output is token soup that decodes to almost
+    no notes. Short-corpus testing hides this completely, because short pieces
+    are never cropped at all.
+
+    So a fixed share of crops start at position 0. The `at_start` flag tells the
+    caller this example is a genuine opening, which is what makes it safe to
+    train cold-start generation on it.
     """
     if len(body) <= budget:
-        return body
-    start = rng.randrange(0, len(body) - budget)
-    return body[start : start + budget]
+        return body, True
+    if rng.random() < from_start_prob:
+        return body[:budget], True
+
+    # `max_start` can be 1 when a piece is exactly one token longer than the
+    # budget, and randrange(1, 1) is an empty range. Treat that as an opening.
+    max_start = len(body) - budget
+    if max_start <= 1:
+        return body[:budget], True
+    start = rng.randrange(1, max_start + 1)
+    return body[start : start + budget], False
 
 
 # --------------------------------------------------------------------------
@@ -123,13 +147,28 @@ def crop_body(body: list[int], budget: int, rng: random.Random) -> list[int]:
 # --------------------------------------------------------------------------
 
 
+COLD_START_PROB = 0.35
+
+
 def _continue(prefix, body, tok, rng, max_len) -> Example:
-    body = crop_body(body, max_len - len(prefix) - 1, rng)
+    body, at_start = crop_body(body, max_len - len(prefix) - 1, rng)
     ids = prefix + body + [tok.eos_id]
 
-    # Give the model at least a little context before we start scoring it;
-    # predicting bar 1 from nothing is a different (and much harder) task.
-    ctx = len(prefix) + max(1, int(len(body) * rng.uniform(0.1, 0.5)))
+    # Normally we hand the model some context before scoring it — predicting
+    # bar 1 from nothing is a different and harder task than continuing.
+    #
+    # But "harder task" is exactly the task the Create button performs. If we
+    # never score it, the model never learns to open a piece, and generation
+    # from scratch produces garbage no matter how low the loss gets. So when the
+    # crop is a genuine opening, a third of the time we score from token zero.
+    #
+    # `at_start` matters: doing this on a mid-piece crop would teach the model
+    # that pieces begin mid-phrase, which is worse than not training it at all.
+    if at_start and rng.random() < COLD_START_PROB:
+        ctx = len(prefix)
+    else:
+        ctx = len(prefix) + max(1, int(len(body) * rng.uniform(0.1, 0.5)))
+
     mask = [i >= ctx for i in range(len(ids))]
     return Example(ids, mask, "CONTINUE")
 
@@ -169,7 +208,7 @@ def _infill_track(prefix, body, tok, rng, max_len) -> Example:
 
 
 def _infill_span(prefix, body, tok, rng, max_len) -> Example:
-    body = crop_body(body, max_len - len(prefix) - 8, rng)
+    body, _ = crop_body(body, max_len - len(prefix) - 8, rng)
     if len(body) < 32:
         return _continue(prefix, body, tok, rng, max_len)
 

@@ -345,7 +345,12 @@ class LMMTokenizer:
                 continue
             fam = self.family_of_prog_id(tid)
             if fam is not None:
-                if cur_fam is not None:
+                # A PROG token is only meaningful as a track HEADER, i.e.
+                # immediately after <TRACK>. Accepting one mid-track lets a
+                # single stray token from an undertrained model silently
+                # relabel the whole part — you ask for piano and get "guitar"
+                # with most of the notes gone. Ignore it instead.
+                if cur_fam is not None and not cur:
                     cur_fam = fam
                 continue
             if self.is_extra(tid):
