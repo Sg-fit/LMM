@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Large Music Model</title>
+
+<!-- Audio playback only. The piano roll is drawn locally by web/js, so a
+     blocked CDN costs you sound, not the whole interface. -->
+<script src="https://cdn.jsdelivr.net/combine/npm/tone@14.7.58,npm/@magenta/music@1.23.1/es6/core.js,npm/focus-visible@5,npm/html-midi-player@1.5.0"></script>
+
+<style>
+  :root {
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a;
+    --text:#e8eaf0; --dim:#9aa3b2; --accent:#7c9cff; --ok:#4ade80; --danger:#f87171;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; background:var(--bg); color:var(--text);
+    font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  }
+  a { color:var(--accent); }
+
+  /* ---------- top bar ---------- */
+  header {
+    display:flex; align-items:center; gap:22px; padding:0 22px;
+    border-bottom:1px solid var(--line); background:#141821; height:56px;
+  }
+  .brand { font-weight:700; letter-spacing:-.02em; white-space:nowrap; }
+  nav { display:flex; gap:4px; flex:1; }
+  nav button {
+    background:none; border:0; color:var(--dim); padding:8px 14px;
+    border-radius:8px; cursor:pointer; font-size:14px;
+  }
+  nav button:hover { color:var(--text); background:var(--panel2); }
+  nav button.on { color:var(--accent); background:rgba(124,156,255,.12); font-weight:600; }
+  .user { display:flex; align-items:center; gap:9px; font-size:13px; color:var(--dim); }
+  .user img { width:24px; height:24px; border-radius:50%; }
+  .user a { text-decoration:none; }
+
+  /* ---------- layout ---------- */
+  .wrap { max-width:1180px; margin:0 auto; padding:22px; }
+  .view { display:none; }
+  .view.on { display:block; }
+  .grid { display:grid; grid-template-columns:330px 1fr; gap:20px; }
+  @media (max-width:900px){ .grid { grid-template-columns:1fr; } }
+
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:17px; }
+  .panel h2 {
+    margin:0 0 13px; font-size:11.5px; text-transform:uppercase;
+    letter-spacing:.09em; color:var(--dim); font-weight:600;
+  }
+
+  .tabs { display:flex; gap:6px; margin-bottom:16px; flex-wrap:wrap; }
+  .tab {
+    padding:8px 13px; border-radius:8px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--dim); cursor:pointer; font-size:13.5px;
+  }
+  .tab:hover { color:var(--text); }
+  .tab.on { background:var(--accent); border-color:var(--accent); color:#0b1020; font-weight:600; }
+
+  label { display:block; font-size:12px; color:var(--dim); margin:13px 0 6px; }
+  .opt { opacity:.65; font-style:italic; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip {
+    padding:5px 11px; border-radius:999px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--dim); cursor:pointer; font-size:13px; user-select:none;
+  }
+  .chip:hover { color:var(--text); border-color:#3a4152; }
+  .chip.on { background:rgba(124,156,255,.16); border-color:var(--accent); color:var(--accent); }
+
+  select, input[type=file], input[type=text] {
+    width:100%; padding:9px 10px; border-radius:8px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--text); font-size:14px;
+  }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  .rowlabel { display:flex; justify-content:space-between; align-items:baseline; }
+  .rowlabel span:last-child { color:var(--text); font-variant-numeric:tabular-nums; font-size:12px; }
+
+  button.go {
+    width:100%; margin-top:18px; padding:12px; border:0; border-radius:9px;
+    background:var(--accent); color:#0b1020; font-weight:700; font-size:15px; cursor:pointer;
+  }
+  button.go:hover { filter:brightness(1.08); }
+  button.go:disabled { opacity:.45; cursor:not-allowed; }
+  button.mini {
+    padding:7px 11px; border-radius:7px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--text); cursor:pointer; font-size:13px;
+  }
+  button.mini:hover { border-color:var(--accent); color:var(--accent); }
+  button.mini:disabled { opacity:.4; cursor:not-allowed; }
+  button.mini.primary { background:var(--accent); color:#0b1020; border-color:var(--accent); font-weight:600; }
+  button.mini.danger:hover { border-color:var(--danger); color:var(--danger); }
+
+  .hint { font-size:12px; color:var(--dim); margin-top:9px; line-height:1.5; }
+  .status { margin-top:11px; font-size:13px; min-height:19px; }
+  .status.err { color:var(--danger); }
+  .status.ok { color:var(--ok); }
+  .warn {
+    margin-top:11px; padding:9px 11px; border-radius:8px; font-size:12.5px;
+    background:rgba(248,113,113,.1); border:1px solid rgba(248,113,113,.32); color:#fca5a5;
+  }
+
+  midi-player { display:block; width:100%; margin:11px 0; }
+  midi-player::part(control-panel) { background:var(--panel2); border:1px solid var(--line); border-radius:9px; }
+  canvas.roll {
+    display:block; width:100%; background:var(--panel2);
+    border:1px solid var(--line); border-radius:9px;
+  }
+  #roll { height:250px; }
+  #editRoll { height:430px; }
+  .legend { display:flex; gap:13px; flex-wrap:wrap; margin-top:9px; font-size:12px; color:var(--dim); }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; }
+  .empty {
+    display:flex; align-items:center; justify-content:center; min-height:200px;
+    color:var(--dim); font-size:13.5px; text-align:center; padding:20px;
+  }
+  .actions { display:flex; gap:9px; margin-top:13px; flex-wrap:wrap; }
+  .toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+  .toolbar .sep { width:1px; height:22px; background:var(--line); }
+  .spin {
+    display:inline-block; width:12px; height:12px; margin-right:7px;
+    border:2px solid var(--dim); border-top-color:transparent; border-radius:50%;
+    animation:spin .7s linear infinite; vertical-align:-1px;
+  }
+  @keyframes spin { to { transform:rotate(360deg); } }
+
+  /* ---------- history ---------- */
+  .hitem {
+    display:flex; align-items:center; gap:14px; padding:12px 14px;
+    border:1px solid var(--line); border-radius:10px; background:var(--panel);
+    margin-bottom:9px;
+  }
+  .hitem .meta { flex:1; min-width:0; }
+  .hitem .title { font-size:14px; margin-bottom:3px; }
+  .hitem .sub { font-size:12px; color:var(--dim); }
+  .badge {
+    display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px;
+    background:rgba(124,156,255,.14); color:var(--accent); margin-right:7px;
+  }
+  kbd {
+    background:var(--panel2); border:1px solid var(--line); border-bottom-width:2px;
+    border-radius:4px; padding:1px 5px; font-size:11px; font-family:inherit;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">Large Music Model</div>
+  <nav>
+    <button class="on" data-view="generate">Generate</button>
+    <button data-view="editor">Editor</button>
+    <button data-view="history">History</button>
+  </nav>
+  <div class="user" id="user"></div>
+</header>
+
+<div class="wrap">
+
+  <!-- ================= GENERATE ================= -->
+  <div class="view on" id="view-generate">
+    <div class="grid">
+      <div class="panel">
+        <h2>What do you want to do?</h2>
+        <div class="tabs">
+          <div class="tab on" data-mode="new">Create</div>
+          <div class="tab" data-mode="continue">Continue</div>
+          <div class="tab" data-mode="add-track">Add instrument</div>
+        </div>
+
+        <div id="uploadBox" style="display:none">
+          <label>Your MIDI file</label>
+          <input type="file" id="file" accept=".mid,.midi">
+        </div>
+
+        <div id="familyBox">
+          <label id="familyLabel">Instrument to open with</label>
+          <select id="family"></select>
+        </div>
+
+        <div id="tagBox"></div>
+
+        <label class="rowlabel"><span>Tag strength (guidance)</span><span id="gVal">2.0</span></label>
+        <input type="range" id="guidance" min="1" max="4" step="0.25" value="2">
+
+        <label class="rowlabel"><span>Randomness (temperature)</span><span id="tVal">0.90</span></label>
+        <input type="range" id="temperature" min="0.5" max="1.5" step="0.05" value="0.9">
+
+        <label class="rowlabel"><span>Length (tokens)</span><span id="lVal">512</span></label>
+        <input type="range" id="length" min="128" max="1024" step="64" value="512">
+
+        <button class="go" id="go">Generate</button>
+        <div class="status" id="status"></div>
+        <p class="hint">
+          Tag strength pushes the output toward your selected tags. 1.0 ignores
+          them; 2&ndash;3 is usually the sweet spot.
+        </p>
+      </div>
+
+      <div class="panel">
+        <h2>Result</h2>
+        <midi-player id="player" sound-font style="display:none"></midi-player>
+        <canvas class="roll" id="roll" style="display:none"></canvas>
+        <div class="legend" id="legend"></div>
+        <div class="empty" id="empty">Nothing generated yet.<br>Pick your options and hit Generate.</div>
+        <div id="playerWarn"></div>
+        <div class="actions">
+          <button class="mini primary" id="toEditor" style="display:none">Open in editor</button>
+          <a id="download" class="mini" style="display:none;text-decoration:none" download="lmm.mid">Download MIDI</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= EDITOR ================= -->
+  <div class="view" id="view-editor">
+    <div class="panel">
+      <div class="toolbar">
+        <input type="file" id="editFile" accept=".mid,.midi" style="width:auto">
+        <div class="sep"></div>
+        <label style="margin:0">Track</label>
+        <select id="trackSel" style="width:auto;min-width:150px"></select>
+        <div class="sep"></div>
+        <button class="mini" id="undo">Undo</button>
+        <button class="mini" id="redo">Redo</button>
+        <button class="mini danger" id="delSel">Delete selected</button>
+        <div class="sep"></div>
+        <label style="margin:0">Snap</label>
+        <select id="snap" style="width:auto">
+          <option value="0.25">1/16</option>
+          <option value="0.5">1/8</option>
+          <option value="1">1/4</option>
+        </select>
+      </div>
+
+      <canvas class="roll" id="editRoll"></canvas>
+      <div class="legend" id="editLegend"></div>
+
+      <div class="actions">
+        <span id="barInfo" class="hint" style="margin:0;align-self:center">
+          Drag across the numbered ruler to select bars.
+        </span>
+        <button class="mini primary" id="regen" disabled>Regenerate selected bars</button>
+        <button class="mini" id="editPlay">Load into player</button>
+        <a id="editDownload" class="mini" style="text-decoration:none" download="edited.mid">Download</a>
+      </div>
+      <div class="status" id="editStatus"></div>
+      <midi-player id="editPlayer" sound-font style="display:none"></midi-player>
+
+      <p class="hint">
+        Click empty space to draw a note, drag to move, drag the right edge to
+        resize. <kbd>Shift</kbd>+click multi-selects,
+        <kbd>Del</kbd> removes, <kbd>&uarr;</kbd>/<kbd>&darr;</kbd> transposes
+        (<kbd>Shift</kbd> for octaves), <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes.
+        <br><br>
+        <strong>Regenerate selected bars</strong> sends your edited piece back to
+        the model and asks it to rewrite just that region of the selected track,
+        keeping everything around it. That is the same infilling the model was
+        trained on, aimed where you point it.
+      </p>
+    </div>
+  </div>
+
+  <!-- ================= HISTORY ================= -->
+  <div class="view" id="view-history">
+    <div class="panel">
+      <h2>Your generations</h2>
+      <div id="historyList"></div>
+      <p class="hint" id="historyNote"></p>
+    </div>
+  </div>
+
+</div>
+
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

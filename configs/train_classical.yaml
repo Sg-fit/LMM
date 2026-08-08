@@ -1,0 +1,75 @@
+# Classical piano (MAESTRO), tuned to get the most out of free Colab.
+#
+# Differences from configs/train.yaml, and why each one exists:
+#
+#   max_seq_len 1024 -> 2048
+#     The single biggest quality lever for solo piano. Music Transformer's
+#     headline result was largely about long context: at 1024 tokens the model
+#     can see a phrase; at 2048 it can see a phrase and its answer. That is the
+#     difference between output that meanders and output that seems to be
+#     going somewhere.
+#
+#   n_layers 6 -> 8, d_model 512
+#     ~35M parameters. MAESTRO is ~200 hours of playing, which is enough data
+#     to feed this without immediate overfitting. Going much bigger on a T4
+#     means fewer steps in the same wall-clock, which is a bad trade.
+#
+#   mode_weights rebalanced
+#     MAESTRO is SOLO PIANO — one track. `INFILL_TRACK` has no second
+#     instrument to hide, so it silently falls back to CONTINUE. Stating that
+#     explicitly costs nothing and makes the config honest about what is being
+#     trained. INFILL_SPAN still works and powers the editor's regenerate.
+#
+#   batch_size 16 -> 6, grad_accum 2 -> 5
+#     Attention memory grows with the square of sequence length; 2048 tokens
+#     will OOM a T4 at batch 16. Effective batch is 30, close to before.
+#
+#   max_steps 30000 -> 80000
+#     "Push for the best free-tier result" means multiple sessions. Rerun with
+#     --resume after every disconnect. Watch VAL loss and stop when it flattens
+#     — past that point you are memorising performances, not learning music.
+
+tokenizer_dir: /content/drive/MyDrive/LMM/processed_classical/tokenizer
+shard_dir: /content/drive/MyDrive/LMM/processed_classical/shards
+out_dir: /content/drive/MyDrive/LMM/classical
+
+device: null
+seed: 0
+val_frac: 0.05
+
+max_seq_len: 2048
+batch_size: 6
+grad_accum: 5
+num_workers: 2
+
+lr: 2.5e-4              # slightly lower than the general config: bigger model,
+min_lr_ratio: 0.05      # longer context, so a gentler peak is more stable
+warmup_steps: 1000
+max_steps: 80000
+weight_decay: 0.1
+grad_clip: 1.0
+
+log_every: 50
+eval_every: 1000
+save_every_seconds: 600  # Colab drops you; 10 minutes is cheap insurance
+
+# Solo piano: there is no second instrument to mask, so INFILL_TRACK would
+# just degrade into CONTINUE. Say so rather than pretending otherwise.
+mode_weights:
+  CONTINUE: 0.75
+  INFILL_TRACK: 0.0
+  INFILL_SPAN: 0.25
+
+# MAESTRO's only reliable tag is composer, and there are ~60 of them. Slightly
+# lower dropout than the general config: with one namespace there is less
+# conditioning signal to go around, and we still want a usable unconditional
+# mode for classifier-free guidance.
+control_dropout: 0.12
+
+model:
+  n_layers: 8
+  n_heads: 8
+  d_model: 512
+  d_ff: 2048
+  dropout: 0.1
+  tie_embeddings: true

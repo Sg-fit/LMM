@@ -1,0 +1,126 @@
+"""Sampling — including the classifier-free guidance that makes tags bite.
+
+Two things happen here that are easy to get wrong and very visible when you do:
+
+1. **Classifier-free guidance (CFG).** We run the model twice per step: once
+   with the user's control tokens, once with them stripped. Then we extrapolate
+   away from the unconditional prediction:
+
+       logits = uncond + scale * (cond - uncond)
+
+   With scale=1.0 this is ordinary conditional sampling. Push it to 2-3 and the
+   tags visibly steer the output. This is only possible because masking.py
+   randomly dropped control tokens during training, giving the model a real
+   unconditional mode. It costs 2x compute per step; at 20M params on CPU that
+   is still fast enough to be interactive.
+
+2. **KV caching.** Without it, generating 500 tokens re-runs attention over the
+   whole prefix 500 times. With it, each step is O(1) in the prefix. This is the
+   difference between a demo that feels instant and one that feels broken.
+"""
+
+from __future__ import annotations
+
+import torch
+import torch.nn.functional as F
+
+from lmm.model import LMM
+from lmm.tokenizer import LMMTokenizer
+
+
+def _filter_logits(logits: torch.Tensor, temperature: float, top_k: int,
+                   top_p: float) -> torch.Tensor:
+    logits = logits / max(temperature, 1e-5)
+
+    if top_k > 0:
+        kth = torch.topk(logits, min(top_k, logits.size(-1)))[0][..., -1, None]
+        logits = logits.masked_fill(logits < kth, float("-inf"))
+
+    if 0.0 < top_p < 1.0:
+        sorted_logits, sorted_idx = torch.sort(logits, descending=True, dim=-1)
+        probs = F.softmax(sorted_logits, dim=-1).cumsum(dim=-1)
+        remove = probs - F.softmax(sorted_logits, dim=-1) > top_p
+        sorted_logits = sorted_logits.masked_fill(remove, float("-inf"))
+        logits = torch.full_like(logits, float("-inf")).scatter(
+            -1, sorted_idx, sorted_logits
+        )
+
+    return logits
+
+
+@torch.no_grad()
+def generate(
+    model: LMM,
+    tok: LMMTokenizer,
+    prompt_ids: list[int],
+    max_new_tokens: int = 512,
+    temperature: float = 1.0,
+    top_k: int = 0,
+    top_p: float = 0.95,
+    guidance: float = 1.0,
+    device: str = "cpu",
+    stop_at_eos: bool = True,
+    forbid_ids: list[int] | None = None,
+) -> list[int]:
+    model.eval()
+
+    use_cfg = guidance != 1.0
+    # The unconditional branch is the same prompt with every control token removed.
+    uncond_ids = [t for t in prompt_ids if t not in set(tok.control_ids_all())]
+
+    def _prep(ids):
+        return torch.tensor([ids], dtype=torch.long, device=device)
+
+    x_cond = _prep(prompt_ids)
+    x_uncond = _prep(uncond_ids) if use_cfg else None
+
+    out = list(prompt_ids)
+    cache_c = cache_u = None
+    step_c, step_u = x_cond, x_uncond
+
+    for _ in range(max_new_tokens):
+        logits_c, _, cache_c = model(step_c, kv_caches=cache_c)
+        next_logits = logits_c[:, -1, :]
+
+        if use_cfg:
+            logits_u, _, cache_u = model(step_u, kv_caches=cache_u)
+            next_logits = logits_u[:, -1, :] + guidance * (
+                next_logits - logits_u[:, -1, :]
+            )
+
+        # Never emit padding, and never emit a control token mid-piece: they
+        # belong only in the prefix, and a stray one corrupts the decode.
+        next_logits[:, tok.pad_id] = float("-inf")
+        for cid in tok.control_ids_all():
+            next_logits[:, cid] = float("-inf")
+
+        # Caller-supplied bans. The infill modes use this to forbid <TRACK> and
+        # PROG tokens: the model is filling in the body of ONE track, and a
+        # stray <TRACK> mid-generation silently splits the result into two
+        # instruments — a bug that renders as "why is there a second bass part?"
+        for fid in forbid_ids or ():
+            next_logits[:, fid] = float("-inf")
+
+        filtered = _filter_logits(next_logits, temperature, top_k, top_p)
+        nxt = torch.multinomial(F.softmax(filtered, dim=-1), num_samples=1)
+        tid = int(nxt.item())
+
+        if stop_at_eos and tid == tok.eos_id:
+            break
+
+        out.append(tid)
+        step_c = nxt
+        if use_cfg:
+            step_u = nxt
+
+        if len(out) >= model.cfg.max_seq_len:
+            break
+
+    return out
+
+
+@torch.no_grad()
+def generate_and_save(model, tok, prompt_ids, path, **kwargs) -> list[int]:
+    ids = generate(model, tok, prompt_ids, **kwargs)
+    tok.ids_to_midi(ids, path)
+    return ids

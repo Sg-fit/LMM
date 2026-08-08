@@ -1,0 +1,24 @@
+# Core
+torch>=2.1
+numpy>=1.24
+pyyaml>=6.0
+
+# Music
+miditok>=3.0
+symusic>=0.5
+
+# API + web app
+fastapi>=0.110
+uvicorn[standard]>=0.27
+python-multipart>=0.0.9
+itsdangerous>=2.1          # signs the session cookie (history + sign-in)
+httpx>=0.27                # OAuth token exchange
+huggingface_hub>=0.23      # downloads the model on Spaces
+
+# Notebooks / plotting
+jupyter
+matplotlib
+pandas
+
+# Optional: audio -> MIDI transcription for the "upload a recording" stretch goal
+# basic-pitch>=0.3

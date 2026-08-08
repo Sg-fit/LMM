@@ -1,0 +1,41 @@
+# Smoke-test config: a tiny model on the synthetic corpus, CPU, ~2 minutes.
+# The point is to prove the pipeline runs end to end, not to make music.
+
+tokenizer_dir: data/processed_demo/tokenizer
+shard_dir: data/processed_demo/shards
+out_dir: out/demo
+
+device: cpu
+seed: 0
+val_frac: 0.1
+
+max_seq_len: 512
+batch_size: 4
+grad_accum: 1
+num_workers: 0
+
+lr: 6.0e-4
+min_lr_ratio: 0.1
+warmup_steps: 20
+max_steps: 300
+weight_decay: 0.1
+grad_clip: 1.0
+
+log_every: 25
+eval_every: 100
+save_every_seconds: 60
+
+mode_weights:
+  CONTINUE: 0.55
+  INFILL_TRACK: 0.30
+  INFILL_SPAN: 0.15
+
+control_dropout: 0.15
+
+model:
+  n_layers: 2
+  n_heads: 4
+  d_model: 128
+  d_ff: 512
+  dropout: 0.1
+  tie_embeddings: true

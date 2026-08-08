@@ -1,0 +1,47 @@
+# Training config. Tuned for a free Colab T4 (16GB) on a corpus of roughly
+# 10k-50k MIDI files. For a laptop CPU smoke test, use configs/train_demo.yaml.
+
+tokenizer_dir: data/processed/tokenizer
+shard_dir: data/processed/shards
+out_dir: out/run1
+
+device: null            # null -> cuda if available, else cpu
+seed: 0
+val_frac: 0.05
+
+max_seq_len: 1024       # ~16-24 bars of 3-4 tracks once BPE has done its work
+batch_size: 16
+grad_accum: 2           # effective batch 32; raise if you hit OOM at batch_size 16
+num_workers: 2
+
+lr: 3.0e-4
+min_lr_ratio: 0.1
+warmup_steps: 500
+max_steps: 30000        # ~4-6 h on a T4. Watch val loss; stop when it flattens.
+weight_decay: 0.1
+grad_clip: 1.0
+
+log_every: 50
+eval_every: 500
+save_every_seconds: 900 # Colab disconnects. Checkpoint on a clock, not an epoch.
+
+# --- the mixture that gives you three features from one model ---------------
+# Raise INFILL_TRACK if "add an instrument" is your headline demo; it is the
+# hardest of the three and benefits most from extra weight.
+mode_weights:
+  CONTINUE: 0.55
+  INFILL_TRACK: 0.30
+  INFILL_SPAN: 0.15
+
+# Probability of dropping each control token during training. This is what
+# gives the model an unconditional mode, which is what classifier-free guidance
+# needs at sampling time. Do not set to 0.
+control_dropout: 0.15
+
+model:
+  n_layers: 6
+  n_heads: 8
+  d_model: 512
+  d_ff: 2048
+  dropout: 0.1
+  tie_embeddings: true
