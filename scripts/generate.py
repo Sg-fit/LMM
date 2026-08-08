@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # run from anywher
 
 from lmm.checkpoint import load_checkpoint
 from lmm.masking import prompt_add_track, prompt_continue, split_prefix
-from lmm.sample import generate
+from lmm.sample import generate, preset_kwargs
 from lmm.tokenizer import FAMILIES
 
 
@@ -59,6 +59,15 @@ def main() -> None:
     ap.add_argument("--top-k", type=int, default=0)
     ap.add_argument("--guidance", type=float, default=1.0,
                     help="classifier-free guidance; 1.0 = off, try 1.5-3.0")
+    ap.add_argument("--repetition", default="mild",
+                    choices=["off", "mild", "medium", "strong"],
+                    help="how hard to push back on looping")
+    ap.add_argument("--max-note-repeat", type=int, default=0,
+                    help="max times ONE pitch may sound per window; 0 = off. "
+                         "This is the control that actually works on music — "
+                         "run scripts/diagnose.py to get a value suited to "
+                         "your corpus")
+    ap.add_argument("--note-window", type=int, default=96)
     ap.add_argument("--device", default="cpu")
     args = ap.parse_args()
 
@@ -85,6 +94,7 @@ def main() -> None:
         top_p=args.top_p,
         guidance=args.guidance,
         device=args.device,
+        **preset_kwargs(args.repetition, args.max_note_repeat, args.note_window),
     )
 
     if args.mode == "add-track":

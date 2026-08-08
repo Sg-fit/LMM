@@ -171,6 +171,42 @@ def main() -> None:
         print(f"\n[C] WITH A REAL TAG {tag}: {len(o2)-len(p2)} tokens "
               f"-> {tagged_notes} notes")
 
+    # ---- D: what repetition is NORMAL for this corpus? -------------------
+    # A hard "one pitch may sound at most N times" limit only helps if N is
+    # above what real music does. Pick it from the data, not from a guess:
+    # too low and you outlaw trills, pedal points and ostinatos — the very
+    # things that make piano music sound like piano music.
+    if args.shards:
+        from collections import Counter as _C
+
+        from lmm.sample import build_pitch_map
+
+        pmap = build_pitch_map(tok)
+        W = 96
+        peaks = []
+        d2 = np.load(shard[0])
+        t2, o2 = d2["tokens"], d2["offsets"]
+        for i in range(min(60, len(o2) - 1)):
+            seq = t2[o2[i]:o2[i + 1]].tolist()
+            for st in range(0, max(1, len(seq) - W), W // 2):
+                cnt = _C()
+                for tid in seq[st:st + W]:
+                    for pit in pmap.get(tid, ()):
+                        cnt[pit] += 1
+                if cnt:
+                    peaks.append(max(cnt.values()))
+        if peaks:
+            a = np.array(peaks)
+            p50, p95, p99 = (int(np.percentile(a, q)) for q in (50, 95, 99))
+            suggested = max(4, p95 + 2)
+            print(f"\n[D] REPETITION in your real corpus (per {W}-token window):")
+            print(f"    one pitch sounds  median {p50}  p95 {p95}  p99 {p99}  "
+                  f"max {int(a.max())} times")
+            print(f"    -> suggested:  --max-note-repeat {suggested} "
+                  f"--note-window {W}")
+            print("    That sits just above normal writing, so it only bites when")
+            print("    the model is genuinely stuck in a loop.")
+
     # ---- verdict ---------------------------------------------------------
     print("\n--- verdict ---")
     pitch = hist.get("Pitch", 0)

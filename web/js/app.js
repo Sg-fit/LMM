@@ -62,6 +62,8 @@ async function loadUser() {
 $("guidance").oninput    = e => $("gVal").textContent = (+e.target.value).toFixed(1);
 $("temperature").oninput = e => $("tVal").textContent = (+e.target.value).toFixed(2);
 $("length").oninput      = e => $("lVal").textContent = e.target.value;
+$("noteRepeat").oninput  = e =>
+  $("nrVal").textContent = e.target.value === "0" ? "off" : e.target.value;
 
 document.querySelectorAll(".tab").forEach(tab => {
   tab.onclick = () => {
@@ -213,6 +215,8 @@ async function generate() {
   const temperature = +$("temperature").value;
   const maxNew = +$("length").value;
   const family = $("family").value;
+  const repetition = $("repetition").value;
+  const maxNoteRepeat = +$("noteRepeat").value;
 
   let res;
   try {
@@ -222,7 +226,8 @@ async function generate() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tags: selectedTags, family, style: selectedStyle,
-                               max_new_tokens: maxNew, temperature, guidance }),
+                               max_new_tokens: maxNew, temperature, guidance,
+                               repetition, max_note_repeat: maxNoteRepeat }),
       });
     } else {
       const f = $("file").files[0];
@@ -238,6 +243,8 @@ async function generate() {
       fd.append("max_new_tokens", maxNew);
       fd.append("temperature", temperature);
       fd.append("guidance", guidance);
+      fd.append("repetition", repetition);
+      fd.append("max_note_repeat", maxNoteRepeat);
       if (selectedStyle) fd.append("style", selectedStyle);
       if (mode === "add-track") fd.append("family", family);
       res = await fetch(API + "/" + mode, { method: "POST", body: fd });

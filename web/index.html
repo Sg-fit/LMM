@@ -192,11 +192,30 @@
         <label class="rowlabel"><span>Length (tokens)</span><span id="lVal">512</span></label>
         <input type="range" id="length" min="128" max="1024" step="64" value="512">
 
+        <label>Repetition control</label>
+        <select id="repetition">
+          <option value="off">off — let it repeat</option>
+          <option value="mild" selected>mild</option>
+          <option value="medium">medium</option>
+          <option value="strong">strong — for a model that loops</option>
+        </select>
+
+        <label class="rowlabel">
+          <span>Max repeats of one note</span><span id="nrVal">off</span>
+        </label>
+        <input type="range" id="noteRepeat" min="0" max="60" step="2" value="0">
+
         <button class="go" id="go">Generate</button>
         <div class="status" id="status"></div>
         <p class="hint">
           Tag strength pushes the output toward your selected tags. 1.0 ignores
           them; 2&ndash;3 is usually the sweet spot.
+          <br><br>
+          <strong>Max repeats of one note</strong> is the strongest cure for a
+          looping model &mdash; it caps how often a single pitch may sound in a
+          short window. Set it too low and you outlaw trills and ostinatos, which
+          real music is full of. <code>scripts/diagnose.py</code> measures what
+          your own training data does and suggests a value.
         </p>
       </div>
 

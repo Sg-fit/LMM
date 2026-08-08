@@ -1,3 +1,14 @@
+---
+title: Large Music Model
+emoji: 🎹
+colorFrom: indigo
+colorTo: blue
+sdk: docker
+app_port: 7860
+pinned: false
+hf_oauth: true
+---
+
 # Large Music Model (LMM)
 
 A small symbolic-music Transformer that does three things with one set of weights:

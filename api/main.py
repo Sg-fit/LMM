@@ -47,7 +47,7 @@ from lmm.masking import fit_prompt, prompt_add_track, prompt_continue, split_pre
 from lmm.regions import apply_region, plan_region
 from lmm.style import (MIN_FILES, RECOMMENDED_FILES, StyleVector,
                        evaluate_style, train_style)
-from lmm.sample import generate
+from lmm.sample import generate, preset_kwargs
 from lmm.tokenizer import FAMILIES
 from lmm import transcribe
 
@@ -300,6 +300,7 @@ def tags(request: Request):
         "namespaces": TOK.tag_vocab.namespaces,
         "families": list(FAMILIES),
         "optional": True,
+        "repetition_presets": ["off", "mild", "medium", "strong"],
         # User-trained styles are returned separately from the built-in tag
         # namespaces: they are per-user, they can be deleted, and they are
         # applied by a different mechanism (a soft prefix, not a token).
@@ -321,6 +322,8 @@ class GenerateRequest(BaseModel):
     temperature: float = 0.9      # see scripts/generate.py for why not 1.0
     top_p: float = 0.92
     guidance: float = 2.0
+    repetition: str = "mild"       # off | mild | medium | strong
+    max_note_repeat: int = 0       # 0 = off; see scripts/diagnose.py section [D]
 
 
 @app.post("/generate")
@@ -333,7 +336,8 @@ def generate_new(request: Request, req: GenerateRequest):
     ids = generate(MODEL, TOK, prompt,
                    max_new_tokens=max_new,
                    temperature=req.temperature, top_p=req.top_p,
-                   guidance=req.guidance, soft_prefix=sp)
+                   guidance=req.guidance, soft_prefix=sp,
+                   **preset_kwargs(req.repetition, req.max_note_repeat))
     return _respond(request, ids, "new", req.tags,
                     {"family": req.family, "guidance": req.guidance,
                      "temperature": req.temperature, "style": req.style})
