@@ -10,150 +10,366 @@
 <script src="https://cdn.jsdelivr.net/combine/npm/tone@14.7.58,npm/@magenta/music@1.23.1/es6/core.js,npm/focus-visible@5,npm/html-midi-player@1.5.0"></script>
 
 <style>
+  /* ------------------------------------------------------------------
+     Design tokens.
+
+     One accent hue (indigo 240°) carried through every interactive
+     state, so nothing has to invent its own colour. Surfaces step up in
+     lightness with depth — bg < panel < raised — which is what makes an
+     elevation read without heavy borders. Spacing is a 4px rhythm.
+     ------------------------------------------------------------------ */
   :root {
-    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a;
-    --text:#e8eaf0; --dim:#9aa3b2; --accent:#7c9cff; --ok:#4ade80; --danger:#f87171;
+    /* surfaces */
+    --bg:#0b0d12;
+    --bg-soft:#0f1218;
+    --panel:#141821;
+    --panel2:#1a1f2b;      /* raised: inputs, chips, wells */
+    --raised:#212736;
+    --line:#242a37;
+    --line-soft:#1c212c;
+    --line-strong:#333c4e;
+
+    /* type */
+    --text:#eef0f6;
+    --dim:#98a1b3;
+    --faint:#6b7488;
+
+    /* accent + semantics */
+    --accent:#7c9cff;
+    --accent-hi:#9db3ff;
+    --accent-dim:rgba(124,156,255,.13);
+    --accent-line:rgba(124,156,255,.42);
+    --on-accent:#0a0e1a;
+    --ok:#4ade80;
+    --warn-c:#fbbf24;
+    --danger:#f87171;
+
+    /* elevation */
+    --sh-1:0 1px 2px rgba(0,0,0,.35);
+    --sh-2:0 2px 6px rgba(0,0,0,.3), 0 8px 24px -12px rgba(0,0,0,.55);
+    --sh-pop:0 4px 14px -4px rgba(124,156,255,.45);
+
+    --r-sm:7px; --r:10px; --r-lg:14px;
+    --ease:cubic-bezier(.4,0,.2,1);
   }
   * { box-sizing:border-box; }
+  html { -webkit-text-size-adjust:100%; }
   body {
-    margin:0; background:var(--bg); color:var(--text);
-    font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    margin:0; color:var(--text);
+    background:var(--bg);
+    /* Two very soft radial washes stop a flat dark page from looking
+       like an unstyled document. They are cheap and never repaint. */
+    background-image:
+      radial-gradient(900px 480px at 12% -8%, rgba(124,156,255,.09), transparent 60%),
+      radial-gradient(760px 420px at 96% 0%, rgba(96,165,250,.055), transparent 62%);
+    background-attachment:fixed;
+    font:15px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Inter,Roboto,sans-serif;
+    -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+    font-feature-settings:"cv05" 1,"ss01" 1;
   }
-  a { color:var(--accent); }
+  a { color:var(--accent); text-decoration-color:var(--accent-line); text-underline-offset:2px; }
+  a:hover { color:var(--accent-hi); }
+  code { font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace; font-size:.92em;
+         background:var(--panel2); border:1px solid var(--line-soft); border-radius:4px; padding:1px 5px; }
+
+  /* Keyboard focus everywhere, mouse focus nowhere. */
+  :focus { outline:none; }
+  :focus-visible {
+    outline:2px solid var(--accent); outline-offset:2px; border-radius:var(--r-sm);
+  }
 
   /* ---------- top bar ---------- */
   header {
-    display:flex; align-items:center; gap:22px; padding:0 22px;
-    border-bottom:1px solid var(--line); background:#141821; height:56px;
+    position:sticky; top:0; z-index:50;
+    display:flex; align-items:center; gap:20px; padding:0 24px; height:60px;
+    border-bottom:1px solid var(--line);
+    background:rgba(15,18,24,.82);
+    backdrop-filter:saturate(160%) blur(12px);
+    -webkit-backdrop-filter:saturate(160%) blur(12px);
   }
-  .brand { font-weight:700; letter-spacing:-.02em; white-space:nowrap; }
-  nav { display:flex; gap:4px; flex:1; }
+  .brand {
+    display:flex; align-items:center; gap:10px;
+    font-weight:650; font-size:15px; letter-spacing:-.015em; white-space:nowrap;
+  }
+  /* Mark: a three-bar "piano roll" glyph. Pure CSS, no asset to load. */
+  .brand .mark {
+    width:26px; height:26px; border-radius:8px; flex:none; position:relative;
+    background:linear-gradient(145deg,#7c9cff,#5b7cf0);
+    box-shadow:var(--sh-pop);
+  }
+  .brand .mark::before, .brand .mark::after {
+    content:""; position:absolute; left:6px; height:3px; border-radius:2px;
+    background:rgba(10,14,26,.82);
+  }
+  .brand .mark::before { top:8px;  width:14px; }
+  .brand .mark::after  { top:15px; width:9px;  }
+
+  nav { display:flex; gap:2px; flex:1; }
   nav button {
-    background:none; border:0; color:var(--dim); padding:8px 14px;
-    border-radius:8px; cursor:pointer; font-size:14px;
+    position:relative; background:none; border:0; color:var(--dim);
+    padding:9px 14px; border-radius:var(--r-sm); cursor:pointer;
+    font-size:13.5px; font-weight:500; font-family:inherit;
+    transition:color .16s var(--ease), background .16s var(--ease);
   }
-  nav button:hover { color:var(--text); background:var(--panel2); }
-  nav button.on { color:var(--accent); background:rgba(124,156,255,.12); font-weight:600; }
-  .user { display:flex; align-items:center; gap:9px; font-size:13px; color:var(--dim); }
-  .user img { width:24px; height:24px; border-radius:50%; }
+  nav button:hover { color:var(--text); background:rgba(255,255,255,.045); }
+  nav button.on { color:var(--text); font-weight:600; }
+  /* Underline rather than a filled pill: reads as a location, not a button. */
+  nav button.on::after {
+    content:""; position:absolute; left:14px; right:14px; bottom:-1px; height:2px;
+    border-radius:2px 2px 0 0; background:var(--accent); box-shadow:var(--sh-pop);
+  }
+
+  .user { display:flex; align-items:center; gap:10px; font-size:13px; color:var(--dim); }
+  .user img { width:26px; height:26px; border-radius:50%; border:1px solid var(--line-strong); }
   .user a { text-decoration:none; }
 
+  /* GitHub link — quiet by default, accent on hover. It is provenance,
+     not a call to action, so it should not compete with the nav. */
+  .ghlink {
+    display:inline-flex; align-items:center; gap:7px;
+    padding:6px 11px; border-radius:999px;
+    border:1px solid var(--line); background:var(--panel2);
+    color:var(--dim); font-size:12.5px; font-weight:500; text-decoration:none;
+    white-space:nowrap;
+    transition:color .16s var(--ease), border-color .16s var(--ease), background .16s var(--ease);
+  }
+  .ghlink:hover { color:var(--text); border-color:var(--line-strong); background:var(--raised); }
+  .ghlink svg { width:15px; height:15px; fill:currentColor; flex:none; }
+  @media (max-width:720px){ .ghlink .lbl { display:none; } .ghlink { padding:6px; } }
+
   /* ---------- layout ---------- */
-  .wrap { max-width:1180px; margin:0 auto; padding:22px; }
+  .wrap { max-width:1200px; margin:0 auto; padding:26px 24px 64px; }
   .view { display:none; }
-  .view.on { display:block; }
-  .grid { display:grid; grid-template-columns:330px 1fr; gap:20px; }
-  @media (max-width:900px){ .grid { grid-template-columns:1fr; } }
+  .view.on { display:block; animation:fade .22s var(--ease); }
+  @keyframes fade { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
+  .grid { display:grid; grid-template-columns:344px 1fr; gap:20px; align-items:start; }
+  @media (max-width:900px){ .grid { grid-template-columns:1fr; } .wrap { padding:18px 16px 48px; } }
 
-  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:17px; }
+  .panel {
+    background:linear-gradient(180deg,rgba(255,255,255,.022),transparent 120px), var(--panel);
+    border:1px solid var(--line); border-radius:var(--r-lg); padding:20px;
+    box-shadow:var(--sh-2);
+  }
   .panel h2 {
-    margin:0 0 13px; font-size:11.5px; text-transform:uppercase;
-    letter-spacing:.09em; color:var(--dim); font-weight:600;
+    display:flex; align-items:center; gap:9px;
+    margin:0 0 16px; padding-bottom:12px; border-bottom:1px solid var(--line-soft);
+    font-size:11px; text-transform:uppercase; letter-spacing:.1em;
+    color:var(--faint); font-weight:650;
   }
 
-  .tabs { display:flex; gap:6px; margin-bottom:16px; flex-wrap:wrap; }
+  .tabs {
+    display:flex; gap:3px; margin-bottom:18px; flex-wrap:wrap;
+    padding:3px; border-radius:var(--r); background:var(--bg-soft);
+    border:1px solid var(--line-soft);
+  }
   .tab {
-    padding:8px 13px; border-radius:8px; border:1px solid var(--line);
-    background:var(--panel2); color:var(--dim); cursor:pointer; font-size:13.5px;
+    flex:1; text-align:center; padding:8px 12px; border-radius:var(--r-sm);
+    border:1px solid transparent; background:transparent; color:var(--dim);
+    cursor:pointer; font-size:13px; font-weight:500; white-space:nowrap;
+    transition:all .16s var(--ease);
   }
-  .tab:hover { color:var(--text); }
-  .tab.on { background:var(--accent); border-color:var(--accent); color:#0b1020; font-weight:600; }
+  .tab:hover { color:var(--text); background:rgba(255,255,255,.04); }
+  .tab.on {
+    background:var(--raised); border-color:var(--line-strong); color:var(--text);
+    font-weight:600; box-shadow:var(--sh-1);
+  }
 
-  label { display:block; font-size:12px; color:var(--dim); margin:13px 0 6px; }
-  .opt { opacity:.65; font-style:italic; }
+  label {
+    display:block; font-size:11.5px; font-weight:550; letter-spacing:.02em;
+    color:var(--dim); margin:16px 0 7px;
+  }
+  .opt { opacity:.7; font-style:italic; font-weight:400; }
   .chips { display:flex; flex-wrap:wrap; gap:6px; }
   .chip {
-    padding:5px 11px; border-radius:999px; border:1px solid var(--line);
-    background:var(--panel2); color:var(--dim); cursor:pointer; font-size:13px; user-select:none;
+    padding:5px 12px; border-radius:999px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--dim); cursor:pointer;
+    font-size:12.5px; user-select:none;
+    transition:all .14s var(--ease);
   }
-  .chip:hover { color:var(--text); border-color:#3a4152; }
-  .chip.on { background:rgba(124,156,255,.16); border-color:var(--accent); color:var(--accent); }
+  .chip:hover { color:var(--text); border-color:var(--line-strong); background:var(--raised); }
+  .chip.on {
+    background:var(--accent-dim); border-color:var(--accent-line);
+    color:var(--accent-hi); font-weight:550;
+  }
 
   select, input[type=file], input[type=text] {
-    width:100%; padding:9px 10px; border-radius:8px; border:1px solid var(--line);
-    background:var(--panel2); color:var(--text); font-size:14px;
+    width:100%; padding:10px 11px; border-radius:var(--r-sm);
+    border:1px solid var(--line); background:var(--panel2); color:var(--text);
+    font-size:13.5px; font-family:inherit;
+    transition:border-color .14s var(--ease), box-shadow .14s var(--ease);
   }
-  input[type=range] { width:100%; accent-color:var(--accent); }
-  .rowlabel { display:flex; justify-content:space-between; align-items:baseline; }
-  .rowlabel span:last-child { color:var(--text); font-variant-numeric:tabular-nums; font-size:12px; }
+  select:hover, input[type=text]:hover { border-color:var(--line-strong); }
+  select:focus, input[type=text]:focus {
+    border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-dim); outline:none;
+  }
+  select {
+    appearance:none; -webkit-appearance:none; padding-right:32px; cursor:pointer;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'><path d='M2.5 4.5L6 8l3.5-3.5' fill='none' stroke='%2398a1b3' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+    background-repeat:no-repeat; background-position:right 10px center; background-size:12px;
+  }
+  input[type=file] { padding:7px 9px; font-size:12.5px; color:var(--dim); cursor:pointer; }
+  input[type=file]::file-selector-button {
+    margin-right:10px; padding:6px 11px; border-radius:6px; cursor:pointer;
+    border:1px solid var(--line-strong); background:var(--raised); color:var(--text);
+    font:inherit; font-size:12.5px;
+  }
+  input[type=file]::file-selector-button:hover { border-color:var(--accent-line); color:var(--accent); }
+
+  /* Range: styled explicitly so it matches on every browser instead of
+     inheriting three different native looks. */
+  input[type=range] {
+    width:100%; appearance:none; -webkit-appearance:none;
+    background:transparent; height:20px; cursor:pointer; margin:0;
+  }
+  input[type=range]::-webkit-slider-runnable-track {
+    height:4px; border-radius:999px; background:var(--raised); border:1px solid var(--line-soft);
+  }
+  input[type=range]::-moz-range-track {
+    height:4px; border-radius:999px; background:var(--raised); border:1px solid var(--line-soft);
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance:none; width:15px; height:15px; margin-top:-6px;
+    border-radius:50%; background:var(--accent); border:2px solid var(--panel);
+    box-shadow:var(--sh-pop); transition:transform .12s var(--ease);
+  }
+  input[type=range]::-moz-range-thumb {
+    width:15px; height:15px; border-radius:50%; background:var(--accent);
+    border:2px solid var(--panel); box-shadow:var(--sh-pop);
+  }
+  input[type=range]:hover::-webkit-slider-thumb { transform:scale(1.13); }
+  input[type=range]:active::-webkit-slider-thumb { transform:scale(1.05); }
+
+  .rowlabel { display:flex; justify-content:space-between; align-items:baseline; gap:10px; }
+  .rowlabel span:last-child {
+    color:var(--text); font-variant-numeric:tabular-nums; font-size:11.5px;
+    font-weight:600; padding:1px 7px; border-radius:5px;
+    background:var(--panel2); border:1px solid var(--line-soft);
+  }
 
   button.go {
-    width:100%; margin-top:18px; padding:12px; border:0; border-radius:9px;
-    background:var(--accent); color:#0b1020; font-weight:700; font-size:15px; cursor:pointer;
+    width:100%; margin-top:22px; padding:12px; border:0; border-radius:var(--r);
+    background:linear-gradient(180deg,var(--accent-hi),var(--accent));
+    color:var(--on-accent); font-weight:650; font-size:14.5px; font-family:inherit;
+    letter-spacing:.01em; cursor:pointer; box-shadow:var(--sh-pop);
+    transition:filter .14s var(--ease), transform .1s var(--ease), box-shadow .14s var(--ease);
   }
-  button.go:hover { filter:brightness(1.08); }
-  button.go:disabled { opacity:.45; cursor:not-allowed; }
-  button.mini {
-    padding:7px 11px; border-radius:7px; border:1px solid var(--line);
-    background:var(--panel2); color:var(--text); cursor:pointer; font-size:13px;
-  }
-  button.mini:hover { border-color:var(--accent); color:var(--accent); }
-  button.mini:disabled { opacity:.4; cursor:not-allowed; }
-  button.mini.primary { background:var(--accent); color:#0b1020; border-color:var(--accent); font-weight:600; }
-  button.mini.danger:hover { border-color:var(--danger); color:var(--danger); }
+  button.go:hover { filter:brightness(1.07); box-shadow:0 6px 20px -4px rgba(124,156,255,.55); }
+  button.go:active { transform:translateY(1px); }
+  button.go:disabled { opacity:.4; cursor:not-allowed; box-shadow:none; filter:none; transform:none; }
 
-  .hint { font-size:12px; color:var(--dim); margin-top:9px; line-height:1.5; }
-  .status { margin-top:11px; font-size:13px; min-height:19px; }
+  button.mini, a.mini {
+    display:inline-flex; align-items:center; justify-content:center; gap:6px;
+    padding:8px 13px; border-radius:var(--r-sm); border:1px solid var(--line);
+    background:var(--panel2); color:var(--text); cursor:pointer;
+    font-size:12.5px; font-weight:520; font-family:inherit; line-height:1.2;
+    transition:all .14s var(--ease);
+  }
+  button.mini:hover, a.mini:hover {
+    border-color:var(--accent-line); color:var(--accent-hi); background:var(--raised);
+  }
+  button.mini:disabled { opacity:.38; cursor:not-allowed; }
+  button.mini:disabled:hover { border-color:var(--line); color:var(--text); background:var(--panel2); }
+  button.mini.primary {
+    background:var(--accent); color:var(--on-accent); border-color:var(--accent);
+    font-weight:650;
+  }
+  button.mini.primary:hover { background:var(--accent-hi); color:var(--on-accent); border-color:var(--accent-hi); }
+  button.mini.danger:hover { border-color:var(--danger); color:var(--danger); background:rgba(248,113,113,.08); }
+
+  .hint { font-size:12px; color:var(--faint); margin-top:12px; line-height:1.62; }
+  .hint strong { color:var(--dim); font-weight:600; }
+  .status { margin-top:12px; font-size:12.5px; min-height:19px; color:var(--dim); }
   .status.err { color:var(--danger); }
   .status.ok { color:var(--ok); }
   .warn {
-    margin-top:11px; padding:9px 11px; border-radius:8px; font-size:12.5px;
-    background:rgba(248,113,113,.1); border:1px solid rgba(248,113,113,.32); color:#fca5a5;
+    margin-top:12px; padding:10px 12px; border-radius:var(--r-sm); font-size:12.5px;
+    background:rgba(248,113,113,.08); border:1px solid rgba(248,113,113,.28); color:#fca5a5;
   }
 
-  midi-player { display:block; width:100%; margin:11px 0; }
-  midi-player::part(control-panel) { background:var(--panel2); border:1px solid var(--line); border-radius:9px; }
+  midi-player { display:block; width:100%; margin:12px 0; }
+  midi-player::part(control-panel) {
+    background:var(--panel2); border:1px solid var(--line); border-radius:var(--r-sm);
+  }
   canvas.roll {
-    display:block; width:100%; background:var(--panel2);
-    border:1px solid var(--line); border-radius:9px;
+    display:block; width:100%; background:var(--bg-soft);
+    border:1px solid var(--line); border-radius:var(--r); box-shadow:inset 0 1px 3px rgba(0,0,0,.35);
   }
   #roll { height:250px; }
   #editRoll { height:430px; }
-  .legend { display:flex; gap:13px; flex-wrap:wrap; margin-top:9px; font-size:12px; color:var(--dim); }
-  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; margin-top:11px; font-size:11.5px; color:var(--dim); }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; }
   .empty {
-    display:flex; align-items:center; justify-content:center; min-height:200px;
-    color:var(--dim); font-size:13.5px; text-align:center; padding:20px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    min-height:250px; gap:4px; padding:24px; text-align:center;
+    color:var(--faint); font-size:13px;
+    border:1px dashed var(--line-strong); border-radius:var(--r); background:var(--bg-soft);
   }
-  .actions { display:flex; gap:9px; margin-top:13px; flex-wrap:wrap; }
-  .toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
-  .toolbar .sep { width:1px; height:22px; background:var(--line); }
+  .actions { display:flex; gap:9px; margin-top:16px; flex-wrap:wrap; align-items:center; }
+  .toolbar {
+    display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:16px;
+    padding:10px 12px; border-radius:var(--r); background:var(--bg-soft);
+    border:1px solid var(--line-soft);
+  }
+  .toolbar label { margin:0; }
+  .toolbar .sep { width:1px; height:22px; background:var(--line-strong); }
   .spin {
-    display:inline-block; width:12px; height:12px; margin-right:7px;
-    border:2px solid var(--dim); border-top-color:transparent; border-radius:50%;
+    display:inline-block; width:12px; height:12px; margin-right:8px;
+    border:2px solid var(--line-strong); border-top-color:var(--accent); border-radius:50%;
     animation:spin .7s linear infinite; vertical-align:-1px;
   }
   @keyframes spin { to { transform:rotate(360deg); } }
 
   /* ---------- history ---------- */
   .hitem {
-    display:flex; align-items:center; gap:14px; padding:12px 14px;
-    border:1px solid var(--line); border-radius:10px; background:var(--panel);
-    margin-bottom:9px;
+    display:flex; align-items:center; gap:14px; padding:13px 15px;
+    border:1px solid var(--line); border-radius:var(--r); background:var(--panel2);
+    margin-bottom:8px; transition:border-color .14s var(--ease), background .14s var(--ease);
   }
+  .hitem:hover { border-color:var(--line-strong); background:var(--raised); }
   .hitem .meta { flex:1; min-width:0; }
-  .hitem .title { font-size:14px; margin-bottom:3px; }
-  .hitem .sub { font-size:12px; color:var(--dim); }
+  .hitem .title { font-size:13.5px; font-weight:550; margin-bottom:4px; }
+  .hitem .sub { font-size:11.5px; color:var(--faint); }
   .badge {
-    display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px;
-    background:rgba(124,156,255,.14); color:var(--accent); margin-right:7px;
+    display:inline-block; padding:2px 9px; border-radius:999px;
+    font-size:10.5px; font-weight:600; letter-spacing:.03em; text-transform:uppercase;
+    background:var(--accent-dim); border:1px solid var(--accent-line);
+    color:var(--accent-hi); margin-right:8px;
   }
   kbd {
-    background:var(--panel2); border:1px solid var(--line); border-bottom-width:2px;
-    border-radius:4px; padding:1px 5px; font-size:11px; font-family:inherit;
+    display:inline-block; background:var(--raised); border:1px solid var(--line-strong);
+    border-bottom-width:2px; border-radius:5px; padding:1px 6px;
+    font-size:10.5px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    color:var(--text); line-height:1.5;
   }
+
+  /* Respect the OS setting rather than animating over someone's
+     vestibular disorder. */
+  @media (prefers-reduced-motion:reduce){
+    *, *::before, *::after { animation-duration:.01ms !important; transition-duration:.01ms !important; }
+  }
+
+  /* Scrollbar, to match. Chromium/WebKit only; Firefox ignores it. */
+  ::-webkit-scrollbar { width:11px; height:11px; }
+  ::-webkit-scrollbar-track { background:var(--bg); }
+  ::-webkit-scrollbar-thumb { background:var(--raised); border:3px solid var(--bg); border-radius:999px; }
+  ::-webkit-scrollbar-thumb:hover { background:var(--line-strong); }
 </style>
 </head>
 <body>
 
 <header>
-  <div class="brand">Large Music Model</div>
+  <div class="brand"><span class="mark" aria-hidden="true"></span>Large Music Model</div>
   <nav>
     <button class="on" data-view="generate">Generate</button>
     <button data-view="editor">Editor</button>
     <button data-view="styles">Styles</button>
     <button data-view="history">History</button>
   </nav>
+  <a class="ghlink" href="https://github.com/Sg-fit/LMM" target="_blank" rel="noopener noreferrer"
+     title="Source code on GitHub">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    <span class="lbl">GitHub</span>
+  </a>
   <div class="user" id="user"></div>
 </header>
 
